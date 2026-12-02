@@ -1,5 +1,6 @@
 using Amazon.Lambda.APIGatewayEvents;
 using Amazon.Lambda.Core;
+using Amazon.Lambda.Serialization.SystemTextJson;
 using Bloop.WebApi;
 using System.Net;
 
@@ -13,6 +14,9 @@ public abstract class RoutedHandler : LambdaHost
 
     protected abstract void MapRoutes(RouteBuilder routes);
 
+    // Declared on the method so that it applies whichever assembly the deriving handler
+    // lives in; no handler project needs its own serializer declaration.
+    [LambdaSerializer(typeof(DefaultLambdaJsonSerializer))]
     public Task<APIGatewayHttpApiV2ProxyResponse> Handle(GatewayEvent request, ILambdaContext context) =>
         HandleAsync(request, context, CancellationToken.None);
 

@@ -24,7 +24,7 @@ public class PublicAddressGuardTests
     [InlineData("169.254.169.254")]
     [InlineData("172.16.0.1")]
     [InlineData("172.31.255.255")]
-    [InlineData("192.168.101.103")]
+    [InlineData("192.168.1.10")]
     [InlineData("198.18.0.1")]
     [InlineData("224.0.0.1")]
     [InlineData("255.255.255.255")]

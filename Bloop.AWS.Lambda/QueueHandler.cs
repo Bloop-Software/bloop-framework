@@ -1,4 +1,5 @@
 using Amazon.Lambda.Core;
+using Amazon.Lambda.Serialization.SystemTextJson;
 using Amazon.Lambda.SQSEvents;
 using System.Text.Json;
 
@@ -12,6 +13,7 @@ public abstract class QueueHandler<TMessage> : LambdaHost
     protected abstract Task HandleMessageAsync(
         IServiceProvider services, TMessage message, CancellationToken cancellationToken);
 
+    [LambdaSerializer(typeof(DefaultLambdaJsonSerializer))]
     public async Task<SQSBatchResponse> Handle(SQSEvent queueEvent, ILambdaContext context)
     {
         var failures = new List<SQSBatchResponse.BatchItemFailure>();

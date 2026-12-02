@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
@@ -20,14 +23,10 @@ public static class MigrationRunner
         {
             await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
 
-            // Two processes starting together must not both apply the same migration. The
-            // lock is held until this transaction ends and there is no way to ask for it
-            // through LINQ.
-            var lockName = $"bloop-migrations:{initializer.Schema}";
-            await context.Database.ExecuteSqlAsync(
-                $"SELECT pg_advisory_xact_lock(hashtext({lockName}))", cancellationToken);
-
             await using var history = MigrationHistory.For(context, initializer.Schema, transaction);
+
+            // Two processes starting together must not both apply the same migration.
+            await history.LockAsync(cancellationToken);
             await history.EnsureTableAsync(context, cancellationToken);
 
             var applied = (await history.Migrations.Select(m => m.MigrationId).ToListAsync(cancellationToken)).ToHashSet();
@@ -61,6 +60,8 @@ internal sealed class AppliedMigration
     public DateTime AppliedAt { get; set; }
 }
 
+internal sealed class AdvisoryLockResult;
+
 internal sealed class MigrationHistory : DbContext
 {
     private readonly string _schema;
@@ -85,6 +86,18 @@ internal sealed class MigrationHistory : DbContext
         return history;
     }
 
+    // The advisory lock is held until the surrounding transaction ends. The function
+    // returns nothing, so the query only counts the single row it produces.
+    public Task LockAsync(CancellationToken cancellationToken)
+    {
+        var key = BinaryPrimitives.ReadInt64BigEndian(
+            SHA256.HashData(Encoding.UTF8.GetBytes($"bloop-migrations:{_schema}")));
+
+        return AdvisoryLock(key).CountAsync(cancellationToken);
+    }
+
+    public IQueryable<AdvisoryLockResult> AdvisoryLock(long key) => FromExpression(() => AdvisoryLock(key));
+
     public async Task EnsureTableAsync(DbContext context, CancellationToken cancellationToken)
     {
         if (await context.TableExistsAsync(_schema, MigrationRunner.HistoryTable, cancellationToken))
@@ -107,6 +120,11 @@ internal sealed class MigrationHistory : DbContext
             entity.Property(e => e.MigrationId).HasColumnName("migration_id");
             entity.Property(e => e.AppliedAt).HasColumnName("applied_at").HasDefaultValueSql("now()");
         });
+
+        modelBuilder.Entity<AdvisoryLockResult>().HasNoKey().ToTable((string?)null);
+        modelBuilder
+            .HasDbFunction(typeof(MigrationHistory).GetMethod(nameof(AdvisoryLock))!)
+            .HasName("pg_advisory_xact_lock");
     }
 
     // The table lives in a different schema for each initializer, so each schema needs

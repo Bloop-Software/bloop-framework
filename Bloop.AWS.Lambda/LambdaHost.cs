@@ -86,7 +86,8 @@ public abstract class LambdaHost
         ConfigureServices(services, configuration);
 
         var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        provider.GetService<IStartupValidator>()?.Validate();
+        // Options validation does no I/O, so waiting on it here cannot stall the thread.
+        provider.GetService<IAsyncStartupValidator>()?.ValidateAsync(CancellationToken.None).GetAwaiter().GetResult();
         provider.GetRequiredService<LambdaTelemetry>().Start();
         return provider;
     }

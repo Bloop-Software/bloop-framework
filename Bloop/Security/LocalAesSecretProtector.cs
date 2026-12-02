@@ -1,85 +1,84 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Bloop.Security
+namespace Bloop.Security;
+
+// AES-256-GCM with a single locally held key. Suits tests and self-hosted deployments
+// where no key management service is available.
+public sealed class LocalAesSecretProtector : ISecretProtector
 {
-    // AES-256-GCM with a single locally held key. Suits tests and self-hosted deployments
-    // where no key management service is available.
-    public sealed class LocalAesSecretProtector : ISecretProtector
+    private const byte FormatVersion = 1;
+    private const int KeySize = 32;
+    private const int NonceSize = 12;
+    private const int TagSize = 16;
+    private const int HeaderSize = 1 + NonceSize + TagSize;
+
+    private readonly byte[] _key;
+
+    public LocalAesSecretProtector(byte[] key)
     {
-        private const byte FormatVersion = 1;
-        private const int KeySize = 32;
-        private const int NonceSize = 12;
-        private const int TagSize = 16;
-        private const int HeaderSize = 1 + NonceSize + TagSize;
+        if (key.Length != KeySize)
+            throw new ArgumentException($"Key must be {KeySize} bytes", nameof(key));
 
-        private readonly byte[] _key;
+        _key = key.ToArray();
+    }
 
-        public LocalAesSecretProtector(byte[] key)
-        {
-            if (key.Length != KeySize)
-                throw new ArgumentException($"Key must be {KeySize} bytes", nameof(key));
+    public static LocalAesSecretProtector FromBase64Key(string base64Key) =>
+        new(Convert.FromBase64String(base64Key));
 
-            _key = key.ToArray();
-        }
+    public static string GenerateBase64Key() =>
+        Convert.ToBase64String(RandomNumberGenerator.GetBytes(KeySize));
 
-        public static LocalAesSecretProtector FromBase64Key(string base64Key) =>
-            new(Convert.FromBase64String(base64Key));
+    public Task<byte[]> ProtectAsync(
+        byte[] plaintext,
+        IReadOnlyDictionary<string, string>? context = null,
+        CancellationToken cancellationToken = default)
+    {
+        var output = new byte[HeaderSize + plaintext.Length];
+        output[0] = FormatVersion;
 
-        public static string GenerateBase64Key() =>
-            Convert.ToBase64String(RandomNumberGenerator.GetBytes(KeySize));
+        var nonce = output.AsSpan(1, NonceSize);
+        var tag = output.AsSpan(1 + NonceSize, TagSize);
+        RandomNumberGenerator.Fill(nonce);
 
-        public Task<byte[]> ProtectAsync(
-            byte[] plaintext,
-            IReadOnlyDictionary<string, string>? context = null,
-            CancellationToken cancellationToken = default)
-        {
-            var output = new byte[HeaderSize + plaintext.Length];
-            output[0] = FormatVersion;
+        using var aes = new AesGcm(_key, TagSize);
+        aes.Encrypt(nonce, plaintext, output.AsSpan(HeaderSize), tag, SerializeContext(context));
 
-            var nonce = output.AsSpan(1, NonceSize);
-            var tag = output.AsSpan(1 + NonceSize, TagSize);
-            RandomNumberGenerator.Fill(nonce);
+        return Task.FromResult(output);
+    }
 
-            using var aes = new AesGcm(_key, TagSize);
-            aes.Encrypt(nonce, plaintext, output.AsSpan(HeaderSize), tag, SerializeContext(context));
+    public Task<byte[]> UnprotectAsync(
+        byte[] ciphertext,
+        IReadOnlyDictionary<string, string>? context = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (ciphertext.Length < HeaderSize || ciphertext[0] != FormatVersion)
+            throw new CryptographicException("Unrecognised protected secret format");
 
-            return Task.FromResult(output);
-        }
+        var plaintext = new byte[ciphertext.Length - HeaderSize];
 
-        public Task<byte[]> UnprotectAsync(
-            byte[] ciphertext,
-            IReadOnlyDictionary<string, string>? context = null,
-            CancellationToken cancellationToken = default)
-        {
-            if (ciphertext.Length < HeaderSize || ciphertext[0] != FormatVersion)
-                throw new CryptographicException("Unrecognised protected secret format");
+        using var aes = new AesGcm(_key, TagSize);
+        aes.Decrypt(
+            ciphertext.AsSpan(1, NonceSize),
+            ciphertext.AsSpan(HeaderSize),
+            ciphertext.AsSpan(1 + NonceSize, TagSize),
+            plaintext,
+            SerializeContext(context));
 
-            var plaintext = new byte[ciphertext.Length - HeaderSize];
+        return Task.FromResult(plaintext);
+    }
 
-            using var aes = new AesGcm(_key, TagSize);
-            aes.Decrypt(
-                ciphertext.AsSpan(1, NonceSize),
-                ciphertext.AsSpan(HeaderSize),
-                ciphertext.AsSpan(1 + NonceSize, TagSize),
-                plaintext,
-                SerializeContext(context));
+    // Length-prefixed so that no two distinct contexts serialise to the same bytes.
+    private static byte[] SerializeContext(IReadOnlyDictionary<string, string>? context)
+    {
+        if (context == null || context.Count == 0)
+            return [];
 
-            return Task.FromResult(plaintext);
-        }
+        var builder = new StringBuilder();
+        foreach (var pair in context.OrderBy(p => p.Key, StringComparer.Ordinal))
+            builder.Append(pair.Key.Length).Append(':').Append(pair.Key)
+                .Append(pair.Value.Length).Append(':').Append(pair.Value);
 
-        // Length-prefixed so that no two distinct contexts serialise to the same bytes.
-        private static byte[] SerializeContext(IReadOnlyDictionary<string, string>? context)
-        {
-            if (context == null || context.Count == 0)
-                return [];
-
-            var builder = new StringBuilder();
-            foreach (var pair in context.OrderBy(p => p.Key, StringComparer.Ordinal))
-                builder.Append(pair.Key.Length).Append(':').Append(pair.Key)
-                    .Append(pair.Value.Length).Append(':').Append(pair.Value);
-
-            return Encoding.UTF8.GetBytes(builder.ToString());
-        }
+        return Encoding.UTF8.GetBytes(builder.ToString());
     }
 }

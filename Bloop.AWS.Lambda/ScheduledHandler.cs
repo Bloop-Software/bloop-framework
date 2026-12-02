@@ -1,5 +1,6 @@
 using Amazon.Lambda.CloudWatchEvents.ScheduledEvents;
 using Amazon.Lambda.Core;
+using Amazon.Lambda.Serialization.SystemTextJson;
 
 namespace Bloop.AWS.Lambda;
 
@@ -9,6 +10,7 @@ public abstract class ScheduledHandler : LambdaHost
 {
     protected abstract Task RunAsync(IServiceProvider services, CancellationToken cancellationToken);
 
+    [LambdaSerializer(typeof(DefaultLambdaJsonSerializer))]
     public Task Handle(ScheduledEvent scheduledEvent, ILambdaContext context) =>
         RunAsync(context, CancellationToken.None);
 
