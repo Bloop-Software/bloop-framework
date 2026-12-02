@@ -2,36 +2,30 @@ using Amazon.Lambda.APIGatewayEvents;
 using System.Net;
 using System.Text.Json;
 
-namespace Bloop.AWS.Lambda
+namespace Bloop.AWS.Lambda;
+
+internal static class GatewayResponses
 {
-    internal static class GatewayResponses
+    public const string JsonContentType = "application/json";
+
+    // A null for a non-nullable member, or a missing required constructor parameter, is
+    // rejected while reading, so handlers receive bodies that match their declared shape.
+    public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
-        public const string JsonContentType = "application/json";
+        RespectNullableAnnotations = true,
+        RespectRequiredConstructorParameters = true,
+    };
 
-        public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-
-        public static APIGatewayHttpApiV2ProxyResponse Json(
-            HttpStatusCode statusCode, object? body, IEnumerable<KeyValuePair<string, string>>? headers = null)
+    public static APIGatewayHttpApiV2ProxyResponse Error(HttpStatusCode statusCode, string detail) =>
+        new()
         {
-            var responseHeaders = new Dictionary<string, string> { ["Content-Type"] = JsonContentType };
-            if (headers != null)
-                foreach (var header in headers)
-                    responseHeaders[header.Key] = header.Value;
+            StatusCode = (int)statusCode,
+            Headers = new Dictionary<string, string> { ["Content-Type"] = JsonContentType },
+            Body = Serialize(new { detail }),
+        };
 
-            return new APIGatewayHttpApiV2ProxyResponse
-            {
-                StatusCode = (int)statusCode,
-                Headers = responseHeaders,
-                Body = Serialize(body),
-            };
-        }
-
-        public static APIGatewayHttpApiV2ProxyResponse Error(HttpStatusCode statusCode, string detail) =>
-            Json(statusCode, new { detail });
-
-        public static string Serialize(object? value) =>
-            value == null
-                ? "null"
-                : JsonSerializer.Serialize(value, value.GetType(), JsonOptions);
-    }
+    public static string Serialize(object? value) =>
+        value == null
+            ? "null"
+            : JsonSerializer.Serialize(value, value.GetType(), JsonOptions);
 }

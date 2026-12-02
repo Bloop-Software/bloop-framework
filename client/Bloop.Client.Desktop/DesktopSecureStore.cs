@@ -37,6 +37,9 @@ namespace Bloop.Client.Desktop
     // fallback, not a credential vault.
     public sealed class FileSecureStore(string applicationName) : ISecureStore
     {
+        private const UnixFileMode OwnerOnlyFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        private const UnixFileMode OwnerOnlyDirectory = OwnerOnlyFile | UnixFileMode.UserExecute;
+
         private readonly string _directory = Path.Combine(DesktopSecureStore.DataDirectory(applicationName), "store");
 
         public async Task<string?> GetAsync(string key)
@@ -45,14 +48,34 @@ namespace Bloop.Client.Desktop
             return File.Exists(path) ? await File.ReadAllTextAsync(path) : null;
         }
 
+        // The file is created private and only then written, and it replaces the old value
+        // in one step, so the secret is never readable by others and never half-written.
         public async Task SetAsync(string key, string value)
         {
-            Directory.CreateDirectory(_directory);
-            var path = PathFor(key);
+            if (OperatingSystem.IsWindows())
+                Directory.CreateDirectory(_directory);
+            else
+                Directory.CreateDirectory(_directory, OwnerOnlyDirectory);
 
-            await File.WriteAllTextAsync(path, value);
+            var path = PathFor(key);
+            var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
             if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                options.UnixCreateMode = OwnerOnlyFile;
+
+            try
+            {
+                await using (var stream = new FileStream(temporary, options))
+                await using (var writer = new StreamWriter(stream))
+                    await writer.WriteAsync(value);
+
+                File.Move(temporary, path, overwrite: true);
+            }
+            finally
+            {
+                File.Delete(temporary);
+            }
         }
 
         public Task RemoveAsync(string key)
@@ -110,6 +133,7 @@ namespace Bloop.Client.Desktop
         private const string Security = "/System/Library/Frameworks/Security.framework/Security";
         private const int ErrSecSuccess = 0;
         private const int ErrSecItemNotFound = -25300;
+        private const int ErrSecDuplicateItem = -25299;
 
         [LibraryImport(Security)]
         private static partial int SecKeychainFindGenericPassword(
@@ -172,9 +196,15 @@ namespace Bloop.Client.Desktop
 
             if (status == ErrSecItemNotFound)
             {
-                ThrowIfFailed(SecKeychainAddGenericPassword(
+                var added = SecKeychainAddGenericPassword(
                     IntPtr.Zero, (uint)_service.Length, _service, (uint)account.Length, account,
-                    (uint)password.Length, password, IntPtr.Zero));
+                    (uint)password.Length, password, IntPtr.Zero);
+
+                // Another instance added the item between the lookup and the add.
+                if (added == ErrSecDuplicateItem)
+                    return SetAsync(key, value);
+
+                ThrowIfFailed(added);
                 return Task.CompletedTask;
             }
 

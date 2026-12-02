@@ -91,6 +91,47 @@ public class ApiClientBaseTests
     }
 
     [Fact]
+    public async Task Timeout_IsReportedAsUnreachable_NotAsCancellation()
+    {
+        var handler = new RecordingHandler(_ => throw new TaskCanceledException("timed out"));
+        var api = new WidgetApi(new HttpClient(handler), new ApiEndpoint { BaseAddress = new Uri("https://host.example/") });
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => api.GetWidgetAsync());
+
+        Assert.Contains("did not respond in time", ex.Message);
+    }
+
+    [Fact]
+    public async Task CallerCancellation_StillThrowsCancellation()
+    {
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        var handler = new RecordingHandler(_ => throw new TaskCanceledException());
+        var api = new CancellableApi(new HttpClient(handler), new ApiEndpoint { BaseAddress = new Uri("https://host.example/") });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.GetAsync(cancelled.Token));
+    }
+
+    [Theory]
+    [InlineData("<html>Sign in to the hotel wifi</html>")]
+    [InlineData("")]
+    public async Task SuccessWithUnreadableBody_ThrowsApiException(string body)
+    {
+        var handler = new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        var api = new WidgetApi(new HttpClient(handler), new ApiEndpoint { BaseAddress = new Uri("https://host.example/") });
+
+        var ex = await Assert.ThrowsAsync<ApiException>(() => api.GetWidgetAsync());
+
+        Assert.Contains("could not be read", ex.Message);
+    }
+
+    private sealed class CancellableApi(HttpClient http, ApiEndpoint endpoint) : ApiClientBase(http, endpoint)
+    {
+        public Task<Widget> GetAsync(CancellationToken cancellationToken) =>
+            GetAsync("/widgets/1", TestJsonContext.Default.Widget, cancellationToken);
+    }
+
+    [Fact]
     public void Endpoint_Unconfigured_ThrowsClearError()
     {
         var endpoint = new ApiEndpoint();
@@ -102,38 +143,76 @@ public class ApiClientBaseTests
 
 public class LoopbackAuthBrowserTests
 {
+    private const string Authorize = "https://login.example/authorize?x=1";
+
     [Fact]
-    public async Task Session_CompletesWithQueryParametersFromTheRedirect()
+    public async Task Session_CompletesWithTheRedirectThatCarriesItsState()
     {
-        string? opened = null;
+        Uri? opened = null;
         var browser = new LoopbackAuthBrowser(address => opened = address);
         await using var session = await browser.BeginAsync();
 
-        var waiting = session.OpenAndWaitAsync("https://login.example/authorize?x=1");
+        var waiting = session.OpenAndWaitAsync(Authorize, "xyz");
         using var http = new HttpClient();
         var page = await http.GetAsync(session.RedirectUri + "?code=abc%20123&state=xyz");
         var result = await waiting;
 
-        Assert.Equal("https://login.example/authorize?x=1", opened);
+        Assert.Equal(Authorize, opened!.AbsoluteUri);
         Assert.Matches(@"^http://127\.0\.0\.1:\d+/callback$", session.RedirectUri);
         Assert.Equal("abc 123", result["code"]);
         Assert.Equal("xyz", result["STATE"]);
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
-        Assert.Contains("You are signed in", await page.Content.ReadAsStringAsync());
+        Assert.DoesNotContain("signed in", await page.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task Session_ErrorRedirect_IsReturnedToCaller()
+    public async Task Session_IgnoresRequestsWithoutItsState_AndKeepsWaiting()
     {
         var browser = new LoopbackAuthBrowser(_ => { });
         await using var session = await browser.BeginAsync();
 
-        var waiting = session.OpenAndWaitAsync("https://login.example/authorize");
+        var waiting = session.OpenAndWaitAsync(Authorize, "real-state");
         using var http = new HttpClient();
-        var page = await http.GetStringAsync(session.RedirectUri + "?error=not_allowed");
 
+        var forgedError = await http.GetAsync(session.RedirectUri + "?error=account_disabled");
+        var wrongState = await http.GetAsync(session.RedirectUri + "?code=stolen&state=other");
+        var wrongMethod = await http.PostAsync(session.RedirectUri + "?code=x&state=real-state", null);
+
+        Assert.Equal(HttpStatusCode.BadRequest, forgedError.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, wrongState.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, wrongMethod.StatusCode);
+        Assert.False(waiting.IsCompleted);
+
+        await http.GetAsync(session.RedirectUri + "?error=not_allowed&state=real-state");
         Assert.Equal("not_allowed", (await waiting)["error"]);
-        Assert.Contains("not completed", page);
+    }
+
+    [Theory]
+    [InlineData("file:///C:/Windows/System32/calc.exe")]
+    [InlineData(@"\\host\share\tool.exe")]
+    [InlineData("calc.exe")]
+    [InlineData("search-ms:query=x")]
+    [InlineData("http://not-local.example.com/authorize")]
+    [InlineData("")]
+    public async Task Session_RefusesToOpenAnythingButASecureWebAddress(string address)
+    {
+        var opened = false;
+        var browser = new LoopbackAuthBrowser(_ => opened = true);
+        await using var session = await browser.BeginAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.OpenAndWaitAsync(address, "s"));
+        Assert.False(opened);
+    }
+
+    [Fact]
+    public async Task Session_AllowsLoopbackHttpForLocalDevelopment()
+    {
+        Uri? opened = null;
+        var browser = new LoopbackAuthBrowser(address => opened = address, TimeSpan.FromMilliseconds(50));
+        await using var session = await browser.BeginAsync();
+
+        await Assert.ThrowsAsync<TimeoutException>(() => session.OpenAndWaitAsync("http://localhost:5080/auth", "s"));
+        Assert.Equal("http://localhost:5080/auth", opened!.AbsoluteUri);
     }
 
     [Fact]
@@ -142,7 +221,7 @@ public class LoopbackAuthBrowserTests
         var browser = new LoopbackAuthBrowser(_ => { }, TimeSpan.FromMilliseconds(200));
         await using var session = await browser.BeginAsync();
 
-        await Assert.ThrowsAsync<TimeoutException>(() => session.OpenAndWaitAsync("https://login.example/authorize"));
+        await Assert.ThrowsAsync<TimeoutException>(() => session.OpenAndWaitAsync(Authorize, "s"));
     }
 
     [Fact]
@@ -153,6 +232,53 @@ public class LoopbackAuthBrowserTests
         await using var second = await browser.BeginAsync();
 
         Assert.NotEqual(first.RedirectUri, second.RedirectUri);
+    }
+}
+
+public class DeviceTimeZoneTests
+{
+    private static DateTime Utc(int year, int month, int day, int hour, int minute = 0) =>
+        new(year, month, day, hour, minute, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void GetIanaId_ReturnsAnIanaIdForIanaAndWindowsZones()
+    {
+        Assert.Equal("Africa/Johannesburg", DeviceTimeZone.GetIanaId(TimeZoneInfo.FindSystemTimeZoneById("Africa/Johannesburg")));
+        Assert.Equal("Africa/Johannesburg", DeviceTimeZone.GetIanaId(TimeZoneInfo.FindSystemTimeZoneById("South Africa Standard Time")));
+        Assert.NotNull(DeviceTimeZone.GetIanaId());
+    }
+
+    [Fact]
+    public void StartOfDayUtc_OrdinaryDay_IsLocalMidnight()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Africa/Johannesburg");
+
+        Assert.Equal(Utc(2026, 11, 15, 22), DeviceTimeZone.StartOfDayUtc(new DateOnly(2026, 11, 16), zone));
+    }
+
+    [Fact]
+    public void StartOfDayUtc_MidnightSkippedByDaylightSaving_IsTheFirstInstantThatExists()
+    {
+        // Egypt moves its clocks from 00:00 to 01:00 on the last Friday of April.
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Africa/Cairo");
+        var day = new DateOnly(2027, 4, 30);
+        Assert.True(zone.IsInvalidTime(day.ToDateTime(TimeOnly.MinValue)));
+
+        var start = DeviceTimeZone.StartOfDayUtc(day, zone);
+
+        Assert.Equal(Utc(2027, 4, 29, 22), start);
+        Assert.Equal(DateTimeKind.Utc, start.Kind);
+    }
+
+    [Fact]
+    public void StartOfDayUtc_MidnightRepeated_IsTheEarlierOne()
+    {
+        // The Azores turn their clocks back from 01:00 to 00:00, so midnight happens twice.
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Atlantic/Azores");
+        var day = new DateOnly(2026, 10, 25);
+        Assert.True(zone.IsAmbiguousTime(day.ToDateTime(TimeOnly.MinValue)));
+
+        Assert.Equal(Utc(2026, 10, 25, 0), DeviceTimeZone.StartOfDayUtc(day, zone));
     }
 }
 
@@ -204,6 +330,13 @@ public class SecureStoreTests
         var file = Directory.GetFiles(directory).Single();
 
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file));
+        Assert.Equal(
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+            File.GetUnixFileMode(directory));
+
+        await new FileSecureStore(name).SetAsync("k", "replaced");
+        Assert.Equal("replaced", await new FileSecureStore(name).GetAsync("k"));
+        Assert.Single(Directory.GetFiles(directory));
         Directory.Delete(Path.GetDirectoryName(directory)!, recursive: true);
     }
 }

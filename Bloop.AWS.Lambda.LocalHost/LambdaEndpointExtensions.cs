@@ -1,88 +1,168 @@
 using Amazon.Lambda.APIGatewayEvents;
-using Amazon.Lambda.Core;
+using Bloop.AWS.Lambda.Routing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Text;
 
-namespace Bloop.AWS.Lambda.LocalHost
+namespace Bloop.AWS.Lambda.LocalHost;
+
+// Hosts Lambda handlers inside Kestrel, for local debugging and for self-hosted
+// deployments that run without Lambda. All handlers share the host's one container, and
+// each HTTP request is translated into the HTTP API v2 event a handler receives in AWS.
+public static class LambdaHostingExtensions
 {
-    public delegate Task<APIGatewayHttpApiV2ProxyResponse> LambdaFunction(GatewayEvent request, ILambdaContext context);
+    private static readonly string[] TextContentTypes = ["text/", "application/json", "application/xml", "application/x-www-form-urlencoded"];
 
-    // Hosts Lambda proxy handlers inside Kestrel, translating each HTTP request into the
-    // HTTP API v2 event the handler receives in AWS. Used for local debugging and for
-    // self-hosted deployments that run without Lambda.
-    public static class LambdaEndpointExtensions
+    extension(IServiceCollection services)
     {
-        extension(IEndpointRouteBuilder endpoints)
+        // Adds what the handler declares in ConfigureServices to the host's container.
+        public IServiceCollection AddLambdaHandler(LambdaHost handler, IConfiguration configuration)
         {
-            public void MapLambda(string pathPrefix, string functionName, LambdaFunction function)
-            {
-                var prefix = "/" + pathPrefix.Trim('/');
-
-                endpoints.Map(prefix, context => InvokeAsync(context, functionName, function));
-                endpoints.Map(prefix + "/{**rest}", context => InvokeAsync(context, functionName, function));
-            }
+            services.AddLambdaHostServices();
+            handler.ConfigureServices(services, configuration);
+            return services;
         }
 
-        private static async Task InvokeAsync(HttpContext httpContext, string functionName, LambdaFunction function)
+        // Runs a scheduled handler on a timer, standing in for an EventBridge schedule.
+        public IServiceCollection AddScheduledLambda(
+            ScheduledHandler handler, IConfiguration configuration, string name, TimeSpan interval)
         {
-            var logger = httpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(functionName);
-            var lambdaContext = new LocalLambdaContext(functionName, httpContext.TraceIdentifier, logger);
-
-            var response = await function(await ToGatewayEventAsync(httpContext), lambdaContext);
-
-            httpContext.Response.StatusCode = response.StatusCode;
-
-            if (response.Headers != null)
-                foreach (var header in response.Headers)
-                    httpContext.Response.Headers[header.Key] = header.Value;
-
-            if (!string.IsNullOrEmpty(response.Body))
-            {
-                var body = response.IsBase64Encoded
-                    ? Convert.FromBase64String(response.Body)
-                    : Encoding.UTF8.GetBytes(response.Body);
-                await httpContext.Response.Body.WriteAsync(body, httpContext.RequestAborted);
-            }
+            services.AddLambdaHandler(handler, configuration);
+            services.AddSingleton<IHostedService>(provider => new ScheduledLambdaService(
+                handler, name, interval, provider, provider.GetRequiredService<ILoggerFactory>().CreateLogger(name)));
+            return services;
         }
+    }
 
-        private static async Task<GatewayEvent> ToGatewayEventAsync(HttpContext httpContext)
+    extension(IEndpointRouteBuilder endpoints)
+    {
+        public void MapLambda(string pathPrefix, string functionName, RoutedHandler handler)
         {
-            var request = httpContext.Request;
+            handler.UseServices(endpoints.ServiceProvider);
 
-            string? body = null;
-            if (request.ContentLength > 0 || request.Headers.TransferEncoding.Count > 0)
+            var prefix = "/" + pathPrefix.Trim('/');
+            endpoints.Map(prefix, context => InvokeAsync(context, functionName, handler));
+            endpoints.Map(prefix + "/{**rest}", context => InvokeAsync(context, functionName, handler));
+        }
+    }
+
+    private static async Task InvokeAsync(HttpContext httpContext, string functionName, RoutedHandler handler)
+    {
+        var logger = httpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(functionName);
+        var lambdaContext = new LocalLambdaContext(functionName, httpContext.TraceIdentifier, logger);
+
+        var response = await handler.HandleAsync(
+            await ToGatewayEventAsync(httpContext), lambdaContext, httpContext.RequestAborted);
+
+        await WriteAsync(httpContext, response);
+    }
+
+    private static async Task WriteAsync(HttpContext httpContext, APIGatewayHttpApiV2ProxyResponse response)
+    {
+        httpContext.Response.StatusCode = response.StatusCode;
+
+        if (response.Headers != null)
+            foreach (var header in response.Headers)
+                httpContext.Response.Headers[header.Key] = header.Value;
+
+        if (string.IsNullOrEmpty(response.Body))
+            return;
+
+        var body = response.IsBase64Encoded
+            ? Convert.FromBase64String(response.Body)
+            : Encoding.UTF8.GetBytes(response.Body);
+        await httpContext.Response.Body.WriteAsync(body, httpContext.RequestAborted);
+    }
+
+    private static async Task<GatewayEvent> ToGatewayEventAsync(HttpContext httpContext)
+    {
+        var request = httpContext.Request;
+        var (body, isBase64) = await ReadBodyAsync(httpContext);
+
+        // ASP.NET has already percent-decoded the path, which is also how API Gateway
+        // presents it.
+        var path = request.PathBase.Add(request.Path).Value ?? "/";
+
+        return new GatewayEvent
+        {
+            RawPath = path,
+            RawQueryString = request.QueryString.HasValue ? request.QueryString.Value![1..] : "",
+            Headers = request.Headers.ToDictionary(
+                h => h.Key.ToLowerInvariant(), h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase),
+            QueryStringParameters = request.Query.Count == 0
+                ? null
+                : request.Query.ToDictionary(q => q.Key, q => q.Value.ToString()),
+            Body = body,
+            IsBase64Encoded = isBase64,
+            RouteKey = $"{request.Method} {path}",
+            RequestContext = new GatewayRequestContext
             {
-                using var reader = new StreamReader(request.Body, Encoding.UTF8);
-                body = await reader.ReadToEndAsync(httpContext.RequestAborted);
-            }
-
-            var path = request.PathBase.Add(request.Path).Value ?? "/";
-
-            return new GatewayEvent
-            {
-                RawPath = path,
-                RawQueryString = request.QueryString.HasValue ? request.QueryString.Value![1..] : "",
-                Headers = request.Headers.ToDictionary(
-                    h => h.Key.ToLowerInvariant(), h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase),
-                QueryStringParameters = request.Query.Count == 0
-                    ? null
-                    : request.Query.ToDictionary(q => q.Key, q => q.Value.ToString()),
-                Body = string.IsNullOrEmpty(body) ? null : body,
-                RouteKey = $"{request.Method} {path}",
-                RequestContext = new GatewayRequestContext
+                Stage = "$default",
+                Http = new GatewayRequestHttp
                 {
-                    Http = new GatewayRequestHttp
-                    {
-                        Method = request.Method,
-                        Path = path,
-                        SourceIp = httpContext.Connection.RemoteIpAddress?.ToString(),
-                    },
+                    Method = request.Method,
+                    Path = path,
+                    SourceIp = httpContext.Connection.RemoteIpAddress?.ToString(),
                 },
-            };
+            },
+        };
+    }
+
+    // Content-Length is absent on chunked and HTTP/2 requests, so whether a body exists is
+    // asked of the server rather than inferred from that header.
+    private static async Task<(string? Body, bool IsBase64Encoded)> ReadBodyAsync(HttpContext httpContext)
+    {
+        if (httpContext.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody != true)
+            return (null, false);
+
+        using var buffer = new MemoryStream();
+        await httpContext.Request.Body.CopyToAsync(buffer, httpContext.RequestAborted);
+        if (buffer.Length == 0)
+            return (null, false);
+
+        var contentType = httpContext.Request.ContentType ?? "";
+        var isText = contentType.Length == 0
+            || TextContentTypes.Any(t => contentType.StartsWith(t, StringComparison.OrdinalIgnoreCase))
+            || contentType.Contains("+json", StringComparison.OrdinalIgnoreCase);
+
+        return isText
+            ? (Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length), false)
+            : (Convert.ToBase64String(buffer.GetBuffer(), 0, (int)buffer.Length), true);
+    }
+
+    private sealed class ScheduledLambdaService(
+        ScheduledHandler handler, string name, TimeSpan interval, IServiceProvider services, ILogger logger)
+        : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            handler.UseServices(services);
+            using var timer = new PeriodicTimer(interval);
+
+            try
+            {
+                while (await timer.WaitForNextTickAsync(stoppingToken))
+                {
+                    try
+                    {
+                        await handler.RunAsync(
+                            new LocalLambdaContext(name, Guid.NewGuid().ToString("N"), logger), stoppingToken);
+                    }
+                    catch (Exception) when (!stoppingToken.IsCancellationRequested)
+                    {
+                        // Already logged by the handler; the next tick tries again.
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
         }
     }
 }

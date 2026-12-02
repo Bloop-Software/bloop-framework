@@ -36,7 +36,7 @@ namespace Bloop.OAuth
             var query = new StringBuilder();
             foreach (var parameter in parameters)
             {
-                query.Append(query.Length == 0 ? '?' : '&')
+                query.Append(query.Length == 0 && !provider.AuthorizationEndpoint.Contains('?') ? '?' : '&')
                     .Append(Uri.EscapeDataString(parameter.Key))
                     .Append('=')
                     .Append(Uri.EscapeDataString(parameter.Value));

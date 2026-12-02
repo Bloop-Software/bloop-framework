@@ -3,108 +3,140 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
-namespace Bloop.Client
+namespace Bloop.Client;
+
+// Where the API lives. Held separately from HttpClient so the address can be changed
+// at run time, for example from a settings screen.
+public sealed class ApiEndpoint
 {
-    // Where the API lives. Held separately from HttpClient so the address can be changed
-    // at run time, for example from a settings screen.
-    public sealed class ApiEndpoint
+    private Uri? _baseAddress;
+
+    public Uri BaseAddress
     {
-        private Uri? _baseAddress;
-
-        public Uri BaseAddress
-        {
-            get => _baseAddress ?? throw new InvalidOperationException("The server address has not been set");
-            set => _baseAddress = new Uri(value.AbsoluteUri.TrimEnd('/') + "/");
-        }
-
-        public bool IsConfigured => _baseAddress != null;
-
-        public Uri Resolve(string path) => new(BaseAddress, path.TrimStart('/'));
+        get => _baseAddress ?? throw new InvalidOperationException("The server address has not been set");
+        set => _baseAddress = new Uri(value.AbsoluteUri.TrimEnd('/') + "/");
     }
 
-    public class ApiException(HttpStatusCode statusCode, string detail) : Exception(detail)
+    public bool IsConfigured => _baseAddress != null;
+
+    public Uri Resolve(string path) => new(BaseAddress, path.TrimStart('/'));
+}
+
+// The server answered, but not with success.
+public class ApiException(HttpStatusCode statusCode, string detail) : Exception(detail)
+{
+    public HttpStatusCode StatusCode { get; } = statusCode;
+}
+
+// Typed JSON client for APIs that report errors as { "detail": "..." }. Callers pass
+// source-generated type metadata so the client stays usable under trimming and AOT.
+//
+// Every failure surfaces as one of two exceptions: ApiException when the server
+// answered, and HttpRequestException when it could not be reached or did not answer in
+// time. Cancellation by the caller's own token still throws OperationCanceledException.
+public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint)
+{
+    protected Task<TResponse> GetAsync<TResponse>(
+        string path, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken = default) =>
+        SendAsync(() => new HttpRequestMessage(HttpMethod.Get, endpoint.Resolve(path)), responseType, cancellationToken);
+
+    protected Task<TResponse> SendAsync<TRequest, TResponse>(
+        HttpMethod method,
+        string path,
+        TRequest body,
+        JsonTypeInfo<TRequest> requestType,
+        JsonTypeInfo<TResponse> responseType,
+        CancellationToken cancellationToken = default) =>
+        SendAsync(() => CreateRequest(method, path, body, requestType), responseType, cancellationToken);
+
+    protected Task<TResponse> SendAsync<TResponse>(
+        HttpMethod method, string path, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken = default) =>
+        SendAsync(() => new HttpRequestMessage(method, endpoint.Resolve(path)), responseType, cancellationToken);
+
+    protected Task SendAsync<TRequest>(
+        HttpMethod method,
+        string path,
+        TRequest body,
+        JsonTypeInfo<TRequest> requestType,
+        CancellationToken cancellationToken = default) =>
+        SendAsync(() => CreateRequest(method, path, body, requestType), cancellationToken);
+
+    protected Task SendAsync(HttpMethod method, string path, CancellationToken cancellationToken = default) =>
+        SendAsync(() => new HttpRequestMessage(method, endpoint.Resolve(path)), cancellationToken);
+
+    private HttpRequestMessage CreateRequest<TRequest>(
+        HttpMethod method, string path, TRequest body, JsonTypeInfo<TRequest> requestType) =>
+        new(method, endpoint.Resolve(path)) { Content = JsonContent.Create(body, requestType) };
+
+    private async Task SendAsync(Func<HttpRequestMessage> createRequest, CancellationToken cancellationToken)
     {
-        public HttpStatusCode StatusCode { get; } = statusCode;
+        using var response = await SendCoreAsync(createRequest, cancellationToken);
     }
 
-    // Typed JSON client for APIs that report errors as { "detail": "..." }. Callers pass
-    // source-generated type metadata so the client stays usable under trimming and AOT.
-    public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint)
+    private async Task<TResponse> SendAsync<TResponse>(
+        Func<HttpRequestMessage> createRequest, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken)
     {
-        protected Task<TResponse> GetAsync<TResponse>(
-            string path, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken = default) =>
-            SendAsync(new HttpRequestMessage(HttpMethod.Get, endpoint.Resolve(path)), responseType, cancellationToken);
+        using var response = await SendCoreAsync(createRequest, cancellationToken);
 
-        protected Task<TResponse> SendAsync<TRequest, TResponse>(
-            HttpMethod method,
-            string path,
-            TRequest body,
-            JsonTypeInfo<TRequest> requestType,
-            JsonTypeInfo<TResponse> responseType,
-            CancellationToken cancellationToken = default) =>
-            SendAsync(CreateRequest(method, path, body, requestType), responseType, cancellationToken);
-
-        protected async Task SendAsync<TRequest>(
-            HttpMethod method,
-            string path,
-            TRequest body,
-            JsonTypeInfo<TRequest> requestType,
-            CancellationToken cancellationToken = default)
+        try
         {
-            using var request = CreateRequest(method, path, body, requestType);
-            using var response = await httpClient.SendAsync(request, cancellationToken);
-            await EnsureSuccessAsync(response, cancellationToken);
+            return await response.Content.ReadFromJsonAsync(responseType, cancellationToken)
+                ?? throw new ApiException(response.StatusCode, "The server returned an empty response");
+        }
+        catch (JsonException)
+        {
+            // Typically a proxy or captive portal answering in place of the server.
+            throw new ApiException(response.StatusCode, "The server returned a response that could not be read");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new HttpRequestException("The server did not respond in time");
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendCoreAsync(
+        Func<HttpRequestMessage> createRequest, CancellationToken cancellationToken)
+    {
+        HttpResponseMessage response;
+
+        try
+        {
+            using var request = createRequest();
+            response = await httpClient.SendAsync(request, cancellationToken);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // HttpClient reports its own timeout as a cancellation.
+            throw new HttpRequestException("The server did not respond in time");
         }
 
-        protected async Task SendAsync(HttpMethod method, string path, CancellationToken cancellationToken = default)
+        if (response.IsSuccessStatusCode)
+            return response;
+
+        using (response)
         {
-            using var request = new HttpRequestMessage(method, endpoint.Resolve(path));
-            using var response = await httpClient.SendAsync(request, cancellationToken);
-            await EnsureSuccessAsync(response, cancellationToken);
+            throw new ApiException(response.StatusCode, await ReadDetailAsync(response, cancellationToken));
         }
+    }
 
-        protected Task<TResponse> SendAsync<TResponse>(
-            HttpMethod method, string path, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken = default) =>
-            SendAsync(new HttpRequestMessage(method, endpoint.Resolve(path)), responseType, cancellationToken);
+    private static async Task<string> ReadDetailAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var fallback = $"The server returned {(int)response.StatusCode}";
 
-        private HttpRequestMessage CreateRequest<TRequest>(
-            HttpMethod method, string path, TRequest body, JsonTypeInfo<TRequest> requestType) =>
-            new(method, endpoint.Resolve(path)) { Content = JsonContent.Create(body, requestType) };
-
-        private async Task<TResponse> SendAsync<TResponse>(
-            HttpRequestMessage request, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken)
+        try
         {
-            using (request)
-            {
-                using var response = await httpClient.SendAsync(request, cancellationToken);
-                await EnsureSuccessAsync(response, cancellationToken);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            using var document = JsonDocument.Parse(body);
 
-                return await response.Content.ReadFromJsonAsync(responseType, cancellationToken)
-                    ?? throw new ApiException(response.StatusCode, "The server returned an empty response");
-            }
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("detail", out var value)
+                && value.ValueKind == JsonValueKind.String
+                    ? value.GetString() ?? fallback
+                    : fallback;
         }
-
-        private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+        catch (Exception ex) when (ex is JsonException or HttpRequestException or OperationCanceledException)
         {
-            if (response.IsSuccessStatusCode)
-                return;
-
-            var detail = $"The server returned {(int)response.StatusCode}";
-
-            try
-            {
-                var body = await response.Content.ReadAsStringAsync(cancellationToken);
-                using var document = JsonDocument.Parse(body);
-                if (document.RootElement.ValueKind == JsonValueKind.Object
-                    && document.RootElement.TryGetProperty("detail", out var value)
-                    && value.ValueKind == JsonValueKind.String)
-                    detail = value.GetString() ?? detail;
-            }
-            catch (JsonException)
-            {
-            }
-
-            throw new ApiException(response.StatusCode, detail);
+            return fallback;
         }
     }
 }

@@ -1,12 +1,17 @@
-namespace Bloop.Extensions
-{
-    public static class DateTimeExtensions
-    {
-        static DateTime epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+namespace Bloop.Extensions;
 
-        extension(DateTime dateTime)
+public static class DateTimeExtensions
+{
+    extension(DateTime dateTime)
+    {
+        // An unspecified kind is rejected because guessing between local and UTC would
+        // silently shift the result by the machine's offset.
+        public long ToUnixTimestampWithMilliseconds()
         {
-            public long ToUnixTimestampWithMilliseconds() => Convert.ToInt64((dateTime - epoch).TotalMilliseconds);
+            if (dateTime.Kind == DateTimeKind.Unspecified)
+                throw new ArgumentException("The DateTime must be UTC or local, not unspecified", nameof(dateTime));
+
+            return new DateTimeOffset(dateTime.ToUniversalTime()).ToUnixTimeMilliseconds();
         }
     }
 }

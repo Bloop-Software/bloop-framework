@@ -1,154 +1,108 @@
-using Amazon.Lambda.APIGatewayEvents;
 using Amazon.Lambda.Core;
 using Bloop.WebApi;
-using Destructurama;
-using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using OpenTelemetry;
-using OpenTelemetry.Metrics;
-using OpenTelemetry.Resources;
-using OpenTelemetry.Trace;
-using Serilog;
+using Microsoft.Extensions.Options;
 using System.Collections.Concurrent;
-using System.Net;
-using System.Text.Json;
 
-namespace Bloop.AWS.Lambda
+namespace Bloop.AWS.Lambda;
+
+// Common base of every handler kind. A handler declares the services it needs in
+// ConfigureServices and gets a fresh scope per invocation.
+//
+// Deployed as a Lambda function, the handler builds and owns its container, configured
+// from environment variables. Run inside another host, such as the Kestrel adapter, the
+// host composes one container from all its handlers and attaches it with UseServices.
+public abstract class LambdaHost
 {
-    public abstract class LambdaHost
+    private static readonly TimeSpan DeadlineMargin = TimeSpan.FromSeconds(1);
+
+    // Keyed by handler type, as Lambda may construct the handler more than once. A failed
+    // build is not cached, so a transient start-up failure does not poison the instance.
+    private static readonly ConcurrentDictionary<Type, Lazy<ServiceProvider>> OwnedProviders = new();
+
+    private IServiceProvider? _hostServices;
+
+    public virtual void ConfigureServices(IServiceCollection services, IConfiguration configuration) { }
+
+    public void UseServices(IServiceProvider services) => _hostServices = services;
+
+    protected IServiceProvider RootServices =>
+        _hostServices
+        ?? OwnedProviders.GetOrAdd(
+            GetType(),
+            _ => new Lazy<ServiceProvider>(BuildOwnedProvider, LazyThreadSafetyMode.PublicationOnly)).Value;
+
+    private bool OwnsServices => _hostServices == null;
+
+    // Runs one invocation in its own scope. Failures are logged here with the full
+    // exception and rethrown for the handler kind to translate.
+    protected async Task<TResult> InvokeAsync<TResult>(
+        ILambdaContext context,
+        CancellationToken cancellationToken,
+        Action<RequestContext>? describeRequest,
+        Func<IServiceProvider, CancellationToken, Task<TResult>> invocation)
     {
-        // Keyed by concrete handler type so several handlers can share one process,
-        // as they do in tests and in the local host.
-        private static readonly ConcurrentDictionary<Type, Lazy<ServiceProvider>> Providers = new();
+        ILogger? logger = null;
 
-        protected virtual void ConfigureServices(IServiceCollection services) { }
-
-        protected IServiceProvider RootServices =>
-            Providers.GetOrAdd(GetType(), _ => new Lazy<ServiceProvider>(BuildServiceProvider)).Value;
-
-        protected IServiceScope CreateScope(GatewayEvent? request = null)
+        try
         {
-            var scope = RootServices.CreateScope();
-            var accessor = scope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
+            await using var scope = RootServices.CreateAsyncScope();
+            logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger(GetType());
+            describeRequest?.Invoke(scope.ServiceProvider.GetRequiredService<RequestContext>());
 
-            if (request == null)
-            {
-                accessor.HttpContext = null;
-                return scope;
-            }
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (context.RemainingTime > DeadlineMargin + DeadlineMargin)
+                deadline.CancelAfter(context.RemainingTime - DeadlineMargin);
 
-            var httpContext = new DefaultHttpContext();
-            httpContext.Connection.RemoteIpAddress =
-                IPAddress.TryParse(request.ResolvedSourceIp, out var ip) ? ip : IPAddress.Loopback;
-
-            var userAgent = request.GetHeader("User-Agent");
-            if (userAgent != null)
-                httpContext.Request.Headers.UserAgent = userAgent;
-
-            accessor.HttpContext = httpContext;
-            return scope;
+            return await invocation(scope.ServiceProvider, deadline.Token);
         }
-
-        protected async Task<APIGatewayHttpApiV2ProxyResponse> ExecuteAsync(
-            GatewayEvent request,
-            ILambdaContext context,
-            Func<IServiceProvider, Task<APIGatewayHttpApiV2ProxyResponse>> action)
+        catch (Exception ex) when (ex is not WebApiException)
         {
-            using var scope = CreateScope(request);
-
-            try
-            {
-                return await action(scope.ServiceProvider);
-            }
-            catch (WebApiException ex)
-            {
-                return GatewayResponses.Error(ex.StatusCode, ex.Message);
-            }
-            catch (Exception ex)
-            {
-                context.Logger.LogError($"Unhandled error for request {context.TraceId}: {ex.Message}\r\n at {ex.StackTrace}");
-
-                return GatewayResponses.Error(HttpStatusCode.InternalServerError, "An error occurred");
-            }
-        }
-
-        protected static T? DeserializeBody<T>(GatewayEvent request)
-        {
-            var body = request.ResolvedBody;
-            if (string.IsNullOrEmpty(body))
-                return default;
-
-            try
-            {
-                return JsonSerializer.Deserialize<T>(body, GatewayResponses.JsonOptions);
-            }
-            catch (JsonException)
-            {
-                throw new WebApiException("Invalid request body");
-            }
-        }
-
-        private ServiceProvider BuildServiceProvider()
-        {
-            var sc = new ServiceCollection();
-            AddLoggingAndTelemetry(sc);
-            sc.AddSingleton<IHttpContextAccessor, HttpContextAccessor>();
-            ConfigureServices(sc);
-            return sc.BuildServiceProvider();
-        }
-
-        private static void AddLoggingAndTelemetry(IServiceCollection sc)
-        {
-            var otlpEndpoint = Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT");
-            var useOtlp = !string.IsNullOrEmpty(otlpEndpoint);
-            var serviceName = Environment.GetEnvironmentVariable("OTEL_SERVICE_NAME") ?? "bloop";
-
-            var loggerConfig = new LoggerConfiguration()
-                .MinimumLevel.Information()
-                .Enrich.FromLogContext()
-                .Destructure.UsingAttributes();
-
-            if (useOtlp)
-                loggerConfig.WriteTo.OpenTelemetry(o =>
-                {
-                    o.Endpoint = otlpEndpoint!;
-                    o.ResourceAttributes = new Dictionary<string, object>
-                    {
-                        ["service.name"] = serviceName,
-                    };
-                    var headers = Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS");
-                    if (!string.IsNullOrEmpty(headers))
-                        foreach (var pair in headers.Split(','))
-                        {
-                            var parts = pair.Split('=', 2);
-                            if (parts.Length == 2)
-                                o.Headers[parts[0].Trim()] = parts[1].Trim();
-                        }
-                });
+            if (logger != null)
+                logger.LogError(ex, "Invocation {RequestId} of {Handler} failed", context.AwsRequestId, GetType().Name);
             else
-                loggerConfig.WriteTo.Console();
+                context.Logger.LogError($"Invocation {context.AwsRequestId} of {GetType().Name} failed: {ex}");
 
-            sc.AddLogging(builder =>
-            {
-                builder.ClearProviders();
-                builder.AddSerilog(loggerConfig.CreateLogger(), dispose: true);
-            });
+            throw;
+        }
+        finally
+        {
+            if (OwnsServices && OwnedProviders.TryGetValue(GetType(), out var provider) && provider.IsValueCreated)
+                provider.Value.GetService<LambdaTelemetry>()?.Flush();
+        }
+    }
 
-            sc.AddOpenTelemetry()
-                .ConfigureResource(r => r.AddService(serviceName))
-                .WithTracing(tracing =>
-                {
-                    tracing.AddHttpClientInstrumentation();
-                    if (useOtlp)
-                        tracing.AddOtlpExporter();
-                })
-                .WithMetrics(metrics =>
-                {
-                    metrics.AddHttpClientInstrumentation();
-                    if (useOtlp)
-                        metrics.AddOtlpExporter();
-                });
+    private ServiceProvider BuildOwnedProvider()
+    {
+        var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddLambdaTelemetry(configuration);
+        services.AddLambdaHostServices();
+        ConfigureServices(services, configuration);
+
+        var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        provider.GetService<IStartupValidator>()?.Validate();
+        provider.GetRequiredService<LambdaTelemetry>().Start();
+        return provider;
+    }
+}
+
+public static class LambdaHostServiceCollectionExtensions
+{
+    extension(IServiceCollection services)
+    {
+        // The services every handler relies on regardless of who builds the container.
+        public IServiceCollection AddLambdaHostServices()
+        {
+            services.TryAddScoped<RequestContext>();
+            services.TryAddScoped<IRequestContext>(provider => provider.GetRequiredService<RequestContext>());
+            services.TryAddSingleton(TimeProvider.System);
+            return services;
         }
     }
 }

@@ -3,76 +3,77 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 
-namespace Bloop.Client.Desktop
+namespace Bloop.Client.Desktop;
+
+// Desktop sign-in: listens on a loopback port, opens the system browser, and completes
+// when the browser is redirected back to that port.
+public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpan? timeout = null) : IAuthBrowser
 {
-    // Desktop sign-in: listens on a loopback port, opens the system browser, and completes
-    // when the browser is redirected back to that port.
-    public sealed class LoopbackAuthBrowser(Action<string>? openBrowser = null, TimeSpan? timeout = null) : IAuthBrowser
+    private readonly Action<Uri> _openBrowser = openBrowser ?? OpenInDefaultBrowser;
+    private readonly TimeSpan _timeout = timeout ?? TimeSpan.FromMinutes(5);
+
+    public Task<IAuthBrowserSession> BeginAsync(CancellationToken cancellationToken = default)
     {
-        private readonly Action<string> _openBrowser = openBrowser ?? OpenInDefaultBrowser;
-        private readonly TimeSpan _timeout = timeout ?? TimeSpan.FromMinutes(5);
-
-        public Task<IAuthBrowserSession> BeginAsync(CancellationToken cancellationToken = default)
+        // Another process could claim a port between choosing it and listening on it,
+        // so retry with a fresh one.
+        for (var attempt = 0; ; attempt++)
         {
-            // Another process could claim a port between choosing it and listening on it,
-            // so retry with a fresh one.
-            for (var attempt = 0; ; attempt++)
-            {
-                var port = FindFreePort();
-                var listener = new HttpListener();
-                listener.Prefixes.Add($"http://127.0.0.1:{port}/callback/");
+            var port = FindFreePort();
+            var listener = new HttpListener();
+            listener.Prefixes.Add($"http://127.0.0.1:{port}/callback/");
 
-                try
-                {
-                    listener.Start();
-                    return Task.FromResult<IAuthBrowserSession>(
-                        new Session(listener, $"http://127.0.0.1:{port}/callback", _openBrowser, _timeout));
-                }
-                catch (HttpListenerException) when (attempt < 5)
-                {
-                    listener.Close();
-                }
-            }
-        }
-
-        private static int FindFreePort()
-        {
-            var probe = new TcpListener(IPAddress.Loopback, 0);
-            probe.Start();
             try
             {
-                return ((IPEndPoint)probe.LocalEndpoint).Port;
+                listener.Start();
+                return Task.FromResult<IAuthBrowserSession>(
+                    new Session(listener, $"http://127.0.0.1:{port}/callback", _openBrowser, _timeout));
             }
-            finally
+            catch (HttpListenerException) when (attempt < 5)
             {
-                probe.Stop();
+                listener.Close();
             }
         }
+    }
 
-        private static void OpenInDefaultBrowser(string address) =>
-            Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
-
-        private sealed class Session(
-            HttpListener listener, string redirectUri, Action<string> openBrowser, TimeSpan timeout) : IAuthBrowserSession
+    private static int FindFreePort()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        try
         {
-            private const string PageStart =
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Sign-in</title>" +
-                "<style>body{font-family:system-ui,sans-serif;margin:15vh auto;max-width:28rem;text-align:center;color:#222}" +
-                "@media(prefers-color-scheme:dark){body{background:#1c1c1e;color:#eee}}</style></head><body><h2>";
+            return ((IPEndPoint)probe.LocalEndpoint).Port;
+        }
+        finally
+        {
+            probe.Stop();
+        }
+    }
 
-            private const string PageEnd =
-                "</h2><p>You can close this window and return to the app.</p></body></html>";
+    private static void OpenInDefaultBrowser(Uri address) =>
+        Process.Start(new ProcessStartInfo(address.AbsoluteUri) { UseShellExecute = true });
 
-            public string RedirectUri => redirectUri;
+    private sealed class Session(
+        HttpListener listener, string redirectUri, Action<Uri> openBrowser, TimeSpan timeout) : IAuthBrowserSession
+    {
+        private const string PageStart =
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Sign-in</title>" +
+            "<style>body{font-family:system-ui,sans-serif;margin:15vh auto;max-width:28rem;text-align:center;color:#222}" +
+            "@media(prefers-color-scheme:dark){body{background:#1c1c1e;color:#eee}}</style></head><body><h2>";
 
-            public async Task<IReadOnlyDictionary<string, string>> OpenAndWaitAsync(
-                string address, CancellationToken cancellationToken = default)
+        private const string PageEnd = "</h2><p>You can close this window.</p></body></html>";
+
+        public string RedirectUri => redirectUri;
+
+        public async Task<IReadOnlyDictionary<string, string>> OpenAndWaitAsync(
+            string address, string expectedState, CancellationToken cancellationToken = default)
+        {
+            openBrowser(AuthBrowserAddress.Validate(address));
+
+            using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutSource.CancelAfter(timeout);
+
+            while (true)
             {
-                openBrowser(address);
-
-                using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeoutSource.CancelAfter(timeout);
-
                 HttpListenerContext context;
                 try
                 {
@@ -90,23 +91,51 @@ namespace Bloop.Client.Desktop
                         parameters[key] = context.Request.QueryString[key] ?? "";
                 }
 
-                var failed = parameters.ContainsKey("error");
-                var body = Encoding.UTF8.GetBytes(
-                    PageStart + (failed ? "Sign-in was not completed" : "You are signed in") + PageEnd);
+                // Any local program or web page can reach this port. Only the redirect
+                // that carries this flow's state is the real answer.
+                var isAnswer = context.Request.HttpMethod == "GET"
+                    && parameters.TryGetValue("state", out var state)
+                    && state == expectedState;
 
-                context.Response.ContentType = "text/html; charset=utf-8";
-                context.Response.ContentLength64 = body.Length;
-                await context.Response.OutputStream.WriteAsync(body, cancellationToken);
-                context.Response.Close();
+                await RespondAsync(context, isAnswer);
 
-                return parameters;
-            }
-
-            public ValueTask DisposeAsync()
-            {
-                listener.Close();
-                return ValueTask.CompletedTask;
+                if (isAnswer)
+                    return parameters;
             }
         }
+
+        // The browser may already have gone; that must not lose the answer just received.
+        private static async Task RespondAsync(HttpListenerContext context, bool isAnswer)
+        {
+            try
+            {
+                if (!isAnswer)
+                {
+                    context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
+                    context.Response.Close();
+                    return;
+                }
+
+                var body = Encoding.UTF8.GetBytes(PageStart + "Return to the app to continue" + PageEnd);
+                context.Response.ContentType = "text/html; charset=utf-8";
+                context.Response.ContentLength64 = body.Length;
+                await context.Response.OutputStream.WriteAsync(body);
+                context.Response.Close();
+            }
+            catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException)
+            {
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            listener.Close();
+            return ValueTask.CompletedTask;
+        }
     }
+}
+
+public sealed class DesktopDeviceInfo : IDeviceInfo
+{
+    public string DeviceName => Environment.MachineName;
 }

@@ -1,9 +1,10 @@
 using Amazon.Lambda.APIGatewayEvents;
 using Bloop.AWS.Lambda.Routing;
 using Bloop.WebApi;
-using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using System.Net;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -23,7 +24,7 @@ public class RoutedHandlerTests
 
     private sealed class ItemsHandler : RoutedHandler
     {
-        protected override void ConfigureServices(IServiceCollection services) =>
+        public override void ConfigureServices(IServiceCollection services, IConfiguration configuration) =>
             services.AddSingleton(new Marker("items"));
 
         protected override void MapRoutes(RouteBuilder routes)
@@ -34,13 +35,17 @@ public class RoutedHandlerTests
                 return Task.FromResult(ApiResult.Ok(new { query.Page, query.Tag }));
             });
 
-            routes.Get("/items/{id}", request => Task.FromResult(ApiResult.Ok(new
+            routes.Get("/items/{id}", request =>
             {
-                Id = request.RouteGuid("id"),
-                Marker = request.Services.GetRequiredService<Marker>().Value,
-                Agent = request.Services.GetRequiredService<IHttpContextAccessor>()
-                    .HttpContext!.Request.Headers.UserAgent.ToString(),
-            })));
+                var caller = request.Services.GetRequiredService<IRequestContext>();
+                return Task.FromResult(ApiResult.Ok(new
+                {
+                    Id = request.RouteGuid("id"),
+                    Marker = request.Services.GetRequiredService<Marker>().Value,
+                    Agent = caller.UserAgent,
+                    Ip = caller.IpAddress,
+                }));
+            });
 
             routes.Post<CreateItem>("/items", (_, body) =>
                 Task.FromResult(ApiResult.Created(new { body.Name, body.Quantity })));
@@ -56,13 +61,19 @@ public class RoutedHandlerTests
 
             routes.Get("/items/boom", _ => throw new InvalidOperationException("secret detail"));
 
+            routes.Get("/items/slow", async request =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), request.CancellationToken);
+                return ApiResult.NoContent();
+            });
+
             routes.Delete("/items/{id}", _ => Task.FromResult(ApiResult.NoContent()));
         }
     }
 
     private sealed class OtherHandler : RoutedHandler
     {
-        protected override void ConfigureServices(IServiceCollection services) =>
+        public override void ConfigureServices(IServiceCollection services, IConfiguration configuration) =>
             services.AddSingleton(new Marker("other"));
 
         protected override void MapRoutes(RouteBuilder routes) =>
@@ -70,14 +81,17 @@ public class RoutedHandlerTests
                 ApiResult.Ok(new { Marker = request.Services.GetRequiredService<Marker>().Value })));
     }
 
-    private static GatewayEvent Event(string method, string path, string? body = null,
+    internal static GatewayEvent Event(string method, string path, string? body = null,
         Dictionary<string, string>? query = null, Dictionary<string, string>? headers = null) => new()
         {
             RawPath = path,
             Body = body,
             QueryStringParameters = query,
             Headers = headers,
-            RequestContext = new GatewayRequestContext { Http = new GatewayRequestHttp { Method = method, Path = path } },
+            RequestContext = new GatewayRequestContext
+            {
+                Http = new GatewayRequestHttp { Method = method, Path = path, SourceIp = "203.0.113.9" },
+            },
         };
 
     private static Task<APIGatewayHttpApiV2ProxyResponse> Send(RoutedHandler handler, GatewayEvent request,
@@ -88,7 +102,7 @@ public class RoutedHandlerTests
         JsonDocument.Parse(response.Body).RootElement;
 
     [Fact]
-    public async Task Handle_GetWithRouteValue_ReturnsCamelCaseJson()
+    public async Task Handle_GetWithRouteValue_ReturnsCamelCaseJsonAndDescribesTheCaller()
     {
         var id = Guid.NewGuid();
 
@@ -100,6 +114,7 @@ public class RoutedHandlerTests
         Assert.Equal(id, Json(response).GetProperty("id").GetGuid());
         Assert.Equal("items", Json(response).GetProperty("marker").GetString());
         Assert.Equal("tests/1.0", Json(response).GetProperty("agent").GetString());
+        Assert.Equal("203.0.113.9", Json(response).GetProperty("ip").GetString());
     }
 
     [Fact]
@@ -116,12 +131,12 @@ public class RoutedHandlerTests
     public async Task Handle_RawQueryStringOnly_IsParsed()
     {
         var request = Event("GET", "/items");
-        request.RawQueryString = "page=4&tag=a%20b";
+        request.RawQueryString = "page=4&tag=a%20b+c";
 
         var response = await Send(new ItemsHandler(), request);
 
         Assert.Equal(4, Json(response).GetProperty("page").GetInt32());
-        Assert.Equal("a b", Json(response).GetProperty("tag").GetString());
+        Assert.Equal("a b c", Json(response).GetProperty("tag").GetString());
     }
 
     [Fact]
@@ -149,6 +164,8 @@ public class RoutedHandlerTests
     [Theory]
     [InlineData(null, "Request body is required")]
     [InlineData("{not json", "Invalid request body")]
+    [InlineData("""{"quantity":2}""", "Invalid request body")]
+    [InlineData("""{"name":null,"quantity":2}""", "Invalid request body")]
     public async Task Handle_BadBody_Returns400(string? body, string detail)
     {
         var response = await Send(new ItemsHandler(), Event("POST", "/items", body));
@@ -193,13 +210,28 @@ public class RoutedHandlerTests
         Assert.Null(response.Body);
     }
 
-    [Fact]
-    public async Task Handle_UnknownPath_Returns404()
+    [Theory]
+    [InlineData("/missing")]
+    [InlineData("/x/items/health")]
+    [InlineData("/items/health/items/health")]
+    public async Task Handle_UnknownOrPrefixedPath_Returns404(string path)
     {
-        var response = await Send(new ItemsHandler(), Event("GET", "/missing"));
+        var response = await Send(new ItemsHandler(), Event("GET", path));
 
         Assert.Equal(404, response.StatusCode);
         Assert.Equal("Not found", Json(response).GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task Handle_EmulatorAndStagePrefixes_AreAccepted()
+    {
+        var emulated = await Send(new ItemsHandler(), Event("GET", "/execute-api/abc123/$default/items/health"));
+
+        var staged = Event("GET", "/prod/items/health");
+        staged.RequestContext!.Stage = "prod";
+
+        Assert.Equal(200, emulated.StatusCode);
+        Assert.Equal(200, (await Send(new ItemsHandler(), staged)).StatusCode);
     }
 
     [Fact]
@@ -222,19 +254,37 @@ public class RoutedHandlerTests
     [Fact]
     public async Task Handle_UnhandledException_Returns500WithoutLeakingDetail()
     {
-        var context = new TestLambdaContext();
-
-        var response = await Send(new ItemsHandler(), Event("GET", "/items/boom"), context);
+        var response = await Send(new ItemsHandler(), Event("GET", "/items/boom"));
 
         Assert.Equal(500, response.StatusCode);
         Assert.Equal("An error occurred", Json(response).GetProperty("detail").GetString());
-        Assert.Contains(context.Errors, e => e.Contains("secret detail"));
+        Assert.DoesNotContain("secret detail", response.Body);
+    }
+
+    [Fact]
+    public async Task Handle_InvocationAboutToRunOutOfTime_IsCancelled()
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/items/slow"),
+            new TestLambdaContext { RemainingTime = TimeSpan.FromSeconds(2.2) });
+
+        Assert.Equal(503, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task HandleAsync_CallerCancels_IsCancelled()
+    {
+        using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        var response = await new ItemsHandler().HandleAsync(
+            Event("GET", "/items/slow"), new TestLambdaContext(), cancelled.Token);
+
+        Assert.Equal(503, response.StatusCode);
     }
 
     [Fact]
     public async Task Handle_V1Event_UsesTopLevelMethodAndPath()
     {
-        var request = new GatewayEvent { Path = "/stage/items/health", HttpMethod = "GET" };
+        var request = new GatewayEvent { Path = "/items/health", HttpMethod = "GET" };
 
         var response = await Send(new ItemsHandler(), request);
 
@@ -252,52 +302,108 @@ public class RoutedHandlerTests
     }
 
     [Fact]
-    public async Task Handle_ProtectedRouteWithoutToken_Returns401()
+    public async Task Handle_HostSuppliedContainer_IsUsedInsteadOfTheHandlersOwn()
     {
-        var response = await Send(new SecureHandler(), Event("GET", "/secure"));
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddLambdaHostServices()
+            .AddSingleton(new Marker("from host"))
+            .BuildServiceProvider();
+        var handler = new OtherHandler();
+        handler.UseServices(services);
 
-        Assert.Equal(401, response.StatusCode);
+        var response = await Send(handler, Event("GET", "/other"));
+
+        Assert.Equal("from host", Json(response).GetProperty("marker").GetString());
     }
 
     [Fact]
-    public async Task Handle_ProtectedRouteWithToken_ValidatesSessionAndReturnsUser()
+    public async Task Handle_ConcurrentRequestsOnOneInstance_KeepTheirOwnState()
     {
-        var userId = Guid.NewGuid();
-        var sessionId = Guid.NewGuid();
-        var token = JwtTokenValidatorTests.CreateToken(userId, sessionId);
+        var handler = new ItemsHandler();
+        var ids = Enumerable.Range(0, 50).Select(_ => Guid.NewGuid()).ToList();
 
-        var response = await Send(new SecureHandler(),
-            Event("GET", "/secure", headers: new() { ["authorization"] = $"Bearer {token}" }));
+        var responses = await Task.WhenAll(ids.Select(id => Send(handler,
+            Event("GET", $"/items/{id}", headers: new() { ["user-agent"] = id.ToString() }))));
 
-        Assert.Equal(200, response.StatusCode);
-        Assert.Equal(userId, Json(response).GetProperty("userId").GetGuid());
-        Assert.Equal((userId, sessionId), SecureHandler.Sessions.Validated.Single());
+        Assert.All(responses.Zip(ids), pair =>
+        {
+            Assert.Equal(pair.Second, Json(pair.First).GetProperty("id").GetGuid());
+            Assert.Equal(pair.Second.ToString(), Json(pair.First).GetProperty("agent").GetString());
+        });
     }
 
-    private sealed class RecordingSessionValidator : ISessionValidator
+    private sealed class FakeAuthenticator : IBearerAuthenticator
     {
-        public List<(Guid UserId, Guid SessionId)> Validated { get; } = [];
+        public const string ValidToken = "valid-token";
+        public static readonly Guid UserId = Guid.NewGuid();
 
-        public Task ValidateSessionAsync(Guid userId, Guid sessionId)
+        public int Calls { get; private set; }
+
+        public Task<ClaimsPrincipal> AuthenticateAsync(string bearerToken, CancellationToken cancellationToken = default)
         {
-            Validated.Add((userId, sessionId));
-            return Task.CompletedTask;
+            Calls++;
+
+            if (bearerToken != ValidToken)
+                throw new WebApiException(HttpStatusCode.Unauthorized, "Invalid token");
+
+            return Task.FromResult(new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", UserId.ToString())], "test")));
         }
     }
 
     private sealed class SecureHandler : RoutedHandler
     {
-        public static readonly RecordingSessionValidator Sessions = new();
+        public static readonly FakeAuthenticator Authenticator = new();
 
-        protected override void ConfigureServices(IServiceCollection services)
-        {
-            services.AddSingleton(new JwtTokenValidator(
-                JwtTokenValidatorTests.Issuer, JwtTokenValidatorTests.Audience, JwtTokenValidatorTests.PrivateKey));
-            services.AddSingleton<ISessionValidator>(Sessions);
-        }
+        public override void ConfigureServices(IServiceCollection services, IConfiguration configuration) =>
+            services.AddSingleton<IBearerAuthenticator>(Authenticator);
 
         protected override void MapRoutes(RouteBuilder routes) =>
             routes.Get("/secure", async request =>
-                ApiResult.Ok(new { UserId = await request.RequireUserIdAsync() }));
+            {
+                await request.RequirePrincipalAsync();
+                return ApiResult.Ok(new { UserId = await request.RequireUserIdAsync() });
+            });
+    }
+
+    private sealed class UnprotectedHostHandler : RoutedHandler
+    {
+        protected override void MapRoutes(RouteBuilder routes) =>
+            routes.Get("/secure", async request => ApiResult.Ok(new { UserId = await request.RequireUserIdAsync() }));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Basic abc")]
+    [InlineData("Bearer wrong-token")]
+    public async Task Handle_ProtectedRouteWithoutValidToken_Returns401(string? authorization)
+    {
+        var headers = authorization == null ? null : new Dictionary<string, string> { ["authorization"] = authorization };
+
+        var response = await Send(new SecureHandler(), Event("GET", "/secure", headers: headers));
+
+        Assert.Equal(401, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Handle_ProtectedRouteWithToken_AuthenticatesOncePerRequest()
+    {
+        var before = SecureHandler.Authenticator.Calls;
+
+        var response = await Send(new SecureHandler(), Event("GET", "/secure",
+            headers: new() { ["Authorization"] = $"bearer {FakeAuthenticator.ValidToken}" }));
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.Equal(FakeAuthenticator.UserId, Json(response).GetProperty("userId").GetGuid());
+        Assert.Equal(before + 1, SecureHandler.Authenticator.Calls);
+    }
+
+    [Fact]
+    public async Task Handle_ProtectedRouteWithNoAuthenticatorRegistered_FailsClosed()
+    {
+        var response = await Send(new UnprotectedHostHandler(), Event("GET", "/secure",
+            headers: new() { ["authorization"] = "Bearer anything" }));
+
+        Assert.Equal(500, response.StatusCode);
     }
 }

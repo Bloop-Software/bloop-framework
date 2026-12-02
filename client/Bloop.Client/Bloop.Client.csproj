@@ -4,8 +4,4 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
-  <ItemGroup>
-    <ProjectReference Include="..\..\Bloop\Bloop.csproj" />
-  </ItemGroup>
-
 </Project>

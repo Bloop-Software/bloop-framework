@@ -1,10 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 
-namespace Bloop.EntityFramework;
+namespace Bloop.EntityFramework.PostgreSql;
 
 public interface IDatabaseInitializer
 {
     string Schema { get; }
+
     IReadOnlyList<DatabaseMigration> Migrations { get; }
 }
 

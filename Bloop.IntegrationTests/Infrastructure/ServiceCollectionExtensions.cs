@@ -31,6 +31,7 @@ public static class ServiceCollectionExtensions
             Client = sp.GetRequiredService<GatewayClient>(),
             State = sp.GetRequiredService<TestState>(),
             Settings = sp.GetRequiredService<TestSettings>(),
+            Configuration = configuration,
             Users = sp.GetRequiredService<UserTokenStore>(),
             Logger = sp.GetRequiredService<ILogger<TestContext>>(),
             ScopeFactory = sp.GetRequiredService<IServiceScopeFactory>(),

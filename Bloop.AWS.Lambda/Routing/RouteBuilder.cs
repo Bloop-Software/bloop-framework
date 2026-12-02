@@ -1,84 +1,73 @@
-namespace Bloop.AWS.Lambda.Routing
-{
-    internal sealed record Route(string Method, RouteTemplate Template, Func<ApiRequest, Task<ApiResult>> Handler);
+namespace Bloop.AWS.Lambda.Routing;
 
-    internal sealed record RouteMatch(Route? Route, IReadOnlyDictionary<string, string> Values, bool PathMatched)
+internal sealed record Route(string Method, RouteTemplate Template, Func<ApiRequest, Task<ApiResult>> Handler);
+
+internal sealed record RouteMatch(Route? Route, IReadOnlyDictionary<string, string> Values, bool PathMatched)
+{
+    public static readonly RouteMatch NotFound =
+        new(null, new Dictionary<string, string>(), PathMatched: false);
+}
+
+public sealed class RouteBuilder
+{
+    private readonly List<Route> _routes = [];
+
+    public RouteBuilder Map(string method, string template, Func<ApiRequest, Task<ApiResult>> handler)
     {
-        public static readonly RouteMatch NotFound =
-            new(null, new Dictionary<string, string>(), PathMatched: false);
+        _routes.Add(new Route(method.ToUpperInvariant(), RouteTemplate.Parse(template), handler));
+        return this;
     }
 
-    public sealed class RouteBuilder
+    public RouteBuilder Get(string template, Func<ApiRequest, Task<ApiResult>> handler) =>
+        Map("GET", template, handler);
+
+    public RouteBuilder Post(string template, Func<ApiRequest, Task<ApiResult>> handler) =>
+        Map("POST", template, handler);
+
+    public RouteBuilder Put(string template, Func<ApiRequest, Task<ApiResult>> handler) =>
+        Map("PUT", template, handler);
+
+    public RouteBuilder Patch(string template, Func<ApiRequest, Task<ApiResult>> handler) =>
+        Map("PATCH", template, handler);
+
+    public RouteBuilder Delete(string template, Func<ApiRequest, Task<ApiResult>> handler) =>
+        Map("DELETE", template, handler);
+
+    public RouteBuilder Post<TBody>(string template, Func<ApiRequest, TBody, Task<ApiResult>> handler) =>
+        Map("POST", template, request => handler(request, request.ReadBody<TBody>()));
+
+    public RouteBuilder Put<TBody>(string template, Func<ApiRequest, TBody, Task<ApiResult>> handler) =>
+        Map("PUT", template, request => handler(request, request.ReadBody<TBody>()));
+
+    public RouteBuilder Patch<TBody>(string template, Func<ApiRequest, TBody, Task<ApiResult>> handler) =>
+        Map("PATCH", template, request => handler(request, request.ReadBody<TBody>()));
+
+    internal RouteMatch Match(string method, string[] pathSegments)
     {
-        private readonly List<Route> _routes = [];
+        Route? best = null;
+        IReadOnlyDictionary<string, string>? bestValues = null;
+        var pathMatched = false;
 
-        public RouteBuilder Map(string method, string template, Func<ApiRequest, Task<ApiResult>> handler)
+        foreach (var route in _routes)
         {
-            _routes.Add(new Route(method.ToUpperInvariant(), RouteTemplate.Parse(template), handler));
-            return this;
-        }
+            if (!route.Template.TryMatch(pathSegments, out var values))
+                continue;
 
-        public RouteBuilder Get(string template, Func<ApiRequest, Task<ApiResult>> handler) =>
-            Map("GET", template, handler);
+            pathMatched = true;
 
-        public RouteBuilder Post(string template, Func<ApiRequest, Task<ApiResult>> handler) =>
-            Map("POST", template, handler);
+            if (!route.Method.Equals(method, StringComparison.OrdinalIgnoreCase))
+                continue;
 
-        public RouteBuilder Put(string template, Func<ApiRequest, Task<ApiResult>> handler) =>
-            Map("PUT", template, handler);
-
-        public RouteBuilder Patch(string template, Func<ApiRequest, Task<ApiResult>> handler) =>
-            Map("PATCH", template, handler);
-
-        public RouteBuilder Delete(string template, Func<ApiRequest, Task<ApiResult>> handler) =>
-            Map("DELETE", template, handler);
-
-        public RouteBuilder Post<TBody>(string template, Func<ApiRequest, TBody, Task<ApiResult>> handler) =>
-            Map("POST", template, request => handler(request, request.ReadBody<TBody>()));
-
-        public RouteBuilder Put<TBody>(string template, Func<ApiRequest, TBody, Task<ApiResult>> handler) =>
-            Map("PUT", template, request => handler(request, request.ReadBody<TBody>()));
-
-        public RouteBuilder Patch<TBody>(string template, Func<ApiRequest, TBody, Task<ApiResult>> handler) =>
-            Map("PATCH", template, request => handler(request, request.ReadBody<TBody>()));
-
-        internal RouteMatch Match(string method, string path)
-        {
-            var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-
-            // Offset 0 is an exact match. Larger offsets skip leading segments an emulator adds
-            // in front of the route (for example /execute-api/{apiId}/{stage}).
-            for (var offset = 0; offset < segments.Length; offset++)
+            if (best == null || route.Template.LiteralCount > best.Template.LiteralCount)
             {
-                Route? best = null;
-                IReadOnlyDictionary<string, string>? bestValues = null;
-                var pathMatched = false;
-
-                foreach (var route in _routes)
-                {
-                    if (!route.Template.TryMatch(segments, offset, out var values))
-                        continue;
-
-                    pathMatched = true;
-
-                    if (!route.Method.Equals(method, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    if (best == null || route.Template.LiteralCount > best.Template.LiteralCount)
-                    {
-                        best = route;
-                        bestValues = values;
-                    }
-                }
-
-                if (best != null)
-                    return new RouteMatch(best, bestValues!, PathMatched: true);
-
-                if (pathMatched)
-                    return RouteMatch.NotFound with { PathMatched = true };
+                best = route;
+                bestValues = values;
             }
-
-            return RouteMatch.NotFound;
         }
+
+        if (best != null)
+            return new RouteMatch(best, bestValues!, PathMatched: true);
+
+        return pathMatched ? RouteMatch.NotFound with { PathMatched = true } : RouteMatch.NotFound;
     }
 }

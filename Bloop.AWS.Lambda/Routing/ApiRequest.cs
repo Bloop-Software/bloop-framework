@@ -1,90 +1,130 @@
 using Bloop.WebApi;
-using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.DependencyInjection;
+using System.Net;
+using System.Security.Claims;
 using System.Text.Json;
 
-namespace Bloop.AWS.Lambda.Routing
+namespace Bloop.AWS.Lambda.Routing;
+
+public sealed class ApiRequest
 {
-    public sealed class ApiRequest
+    private const string BearerScheme = "Bearer ";
+    private const string SubjectClaim = "sub";
+
+    private IReadOnlyDictionary<string, string>? _query;
+    private ClaimsPrincipal? _principal;
+
+    internal ApiRequest(
+        IServiceProvider services,
+        GatewayEvent gateway,
+        string method,
+        IReadOnlyDictionary<string, string> routeValues,
+        CancellationToken cancellationToken)
     {
-        private IReadOnlyDictionary<string, string>? _query;
+        Services = services;
+        Gateway = gateway;
+        Method = method;
+        RouteValues = routeValues;
+        CancellationToken = cancellationToken;
+    }
 
-        internal ApiRequest(
-            IServiceProvider services,
-            GatewayEvent gateway,
-            string method,
-            IReadOnlyDictionary<string, string> routeValues)
+    public IServiceProvider Services { get; }
+
+    public GatewayEvent Gateway { get; }
+
+    public string Method { get; }
+
+    // Cancelled when the caller disconnects or the invocation is about to run out of time.
+    public CancellationToken CancellationToken { get; }
+
+    public string Path => Gateway.ResolvedPath ?? "/";
+
+    public IReadOnlyDictionary<string, string> RouteValues { get; }
+
+    public IReadOnlyDictionary<string, string> Query => _query ??= ReadQuery();
+
+    public string Route(string name) =>
+        RouteValues.TryGetValue(name, out var value)
+            ? value
+            : throw new InvalidOperationException($"Route parameter '{name}' is not part of the matched route");
+
+    public Guid RouteGuid(string name) =>
+        Guid.TryParse(Route(name), out var value)
+            ? value
+            : throw new WebApiException($"Route parameter '{name}' is invalid");
+
+    public string? Header(string name) => Gateway.GetHeader(name);
+
+    public T BindQuery<T>() => QueryBinder.Bind<T>(Query);
+
+    public T ReadBody<T>()
+    {
+        var body = Gateway.ResolvedBody;
+        if (string.IsNullOrWhiteSpace(body))
+            throw new WebApiException("Request body is required");
+
+        try
         {
-            Services = services;
-            Gateway = gateway;
-            Method = method;
-            RouteValues = routeValues;
+            return JsonSerializer.Deserialize<T>(body, GatewayResponses.JsonOptions)
+                ?? throw new WebApiException("Request body is required");
         }
-
-        public IServiceProvider Services { get; }
-
-        public GatewayEvent Gateway { get; }
-
-        public string Method { get; }
-
-        public string Path => Gateway.ResolvedPath ?? "/";
-
-        public IReadOnlyDictionary<string, string> RouteValues { get; }
-
-        public IReadOnlyDictionary<string, string> Query => _query ??= ReadQuery();
-
-        public string Route(string name) =>
-            RouteValues.TryGetValue(name, out var value)
-                ? value
-                : throw new InvalidOperationException($"Route parameter '{name}' is not part of the matched route");
-
-        public Guid RouteGuid(string name) =>
-            Guid.TryParse(Route(name), out var value)
-                ? value
-                : throw new WebApiException($"Route parameter '{name}' is invalid");
-
-        public string? Header(string name) => Gateway.GetHeader(name);
-
-        public T BindQuery<T>() => QueryBinder.Bind<T>(Query);
-
-        public T ReadBody<T>()
+        catch (JsonException)
         {
-            var body = Gateway.ResolvedBody;
-            if (string.IsNullOrWhiteSpace(body))
-                throw new WebApiException("Request body is required");
-
-            try
-            {
-                return JsonSerializer.Deserialize<T>(body, GatewayResponses.JsonOptions)
-                    ?? throw new WebApiException("Request body is required");
-            }
-            catch (JsonException)
-            {
-                throw new WebApiException("Invalid request body");
-            }
-        }
-
-        public Task<AuthenticatedToken> RequireSessionAsync() =>
-            BearerAuthentication.AuthenticateSessionAsync(Services, Gateway);
-
-        public async Task<Guid> RequireUserIdAsync() =>
-            (await RequireSessionAsync()).UserId;
-
-        private IReadOnlyDictionary<string, string> ReadQuery()
-        {
-            var query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-            if (Gateway.QueryStringParameters != null)
-            {
-                foreach (var pair in Gateway.QueryStringParameters)
-                    query[pair.Key] = pair.Value;
-            }
-            else if (!string.IsNullOrEmpty(Gateway.RawQueryString))
-            {
-                foreach (var pair in QueryHelpers.ParseQuery(Gateway.RawQueryString))
-                    query[pair.Key] = pair.Value.ToString();
-            }
-
-            return query;
+            throw new WebApiException("Invalid request body");
         }
     }
+
+    // Authentication is never optional once a route asks for it: without a registered
+    // authenticator the request fails rather than being let through.
+    public async Task<ClaimsPrincipal> RequirePrincipalAsync()
+    {
+        if (_principal != null)
+            return _principal;
+
+        var header = Header("Authorization");
+        if (string.IsNullOrEmpty(header) || !header.StartsWith(BearerScheme, StringComparison.OrdinalIgnoreCase))
+            throw new WebApiException(HttpStatusCode.Unauthorized, "Authentication required");
+
+        var authenticator = Services.GetService<IBearerAuthenticator>()
+            ?? throw new InvalidOperationException(
+                "No IBearerAuthenticator is registered, so authenticated routes cannot be served");
+
+        return _principal = await authenticator.AuthenticateAsync(header[BearerScheme.Length..], CancellationToken);
+    }
+
+    public async Task<Guid> RequireUserIdAsync()
+    {
+        var principal = await RequirePrincipalAsync();
+        var subject = principal.FindFirst(SubjectClaim)?.Value ?? principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+        return Guid.TryParse(subject, out var userId)
+            ? userId
+            : throw new WebApiException(HttpStatusCode.Unauthorized, "Invalid token");
+    }
+
+    private IReadOnlyDictionary<string, string> ReadQuery()
+    {
+        var query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        if (Gateway.QueryStringParameters != null)
+        {
+            foreach (var pair in Gateway.QueryStringParameters)
+                query[pair.Key] = pair.Value;
+        }
+        else if (!string.IsNullOrEmpty(Gateway.RawQueryString))
+        {
+            foreach (var pair in Gateway.RawQueryString.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var separator = pair.IndexOf('=');
+                var key = Decode(separator < 0 ? pair : pair[..separator]);
+                var value = separator < 0 ? "" : Decode(pair[(separator + 1)..]);
+
+                query[key] = query.TryGetValue(key, out var existing) ? $"{existing},{value}" : value;
+            }
+        }
+
+        return query;
+    }
+
+    private static string Decode(string value) => Uri.UnescapeDataString(value.Replace('+', ' '));
 }

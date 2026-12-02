@@ -15,7 +15,11 @@ namespace Bloop.OAuth
         string? RefreshToken,
         string? IdToken,
         DateTimeOffset? ExpiresAt,
-        string? Scope);
+        string? Scope)
+    {
+        // A record prints all its members by default, which would put tokens in logs.
+        public override string ToString() => $"OAuthTokens {{ ExpiresAt = {ExpiresAt:O}, Scope = {Scope} }}";
+    }
 
     public sealed record IdTokenClaims(
         string Issuer,

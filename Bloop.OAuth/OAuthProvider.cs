@@ -23,6 +23,9 @@ namespace Bloop.OAuth
         public IReadOnlyDictionary<string, string> AuthorizeParameters { get; init; } =
             new Dictionary<string, string>();
 
+        // A record prints all its members by default, which would put the client secret in logs.
+        public override string ToString() => $"OAuthProvider {{ Name = {Name}, ClientId = {ClientId} }}";
+
         public static OAuthProvider Microsoft(
             string clientId,
             string clientSecret,

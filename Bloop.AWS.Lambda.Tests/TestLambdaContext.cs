@@ -16,7 +16,7 @@ internal sealed class TestLambdaContext : ILambdaContext
     public string LogGroupName => "test";
     public string LogStreamName => "test";
     public int MemoryLimitInMB => 256;
-    public TimeSpan RemainingTime => TimeSpan.FromSeconds(30);
+    public TimeSpan RemainingTime { get; init; } = TimeSpan.FromSeconds(30);
 
     private sealed class TestLogger(List<string> errors) : ILambdaLogger
     {

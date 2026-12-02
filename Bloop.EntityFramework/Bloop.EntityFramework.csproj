@@ -4,8 +4,4 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
   </ItemGroup>
 
-  <ItemGroup>
-    <InternalsVisibleTo Include="Bloop.EntityFramework.Tests" />
-  </ItemGroup>
-
 </Project>
