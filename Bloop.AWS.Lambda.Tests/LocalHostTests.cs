@@ -1,0 +1,189 @@
+using Bloop.AWS.Lambda.LocalHost;
+using Bloop.AWS.Lambda.Routing;
+using Bloop.WebApi;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Xunit;
+
+namespace Bloop.AWS.Lambda.Tests;
+
+public class LocalHostTests : IAsyncLifetime
+{
+    private sealed record Note(string Text);
+
+    private sealed class Shared
+    {
+        public string Value => "shared container";
+    }
+
+    private sealed class NotesHandler : RoutedHandler
+    {
+        public override void ConfigureServices(IServiceCollection services, IConfiguration configuration) =>
+            services.AddSingleton(new Shared());
+
+        protected override void MapRoutes(RouteBuilder routes)
+        {
+            routes.Get("/notes/{id}", request => Task.FromResult(ApiResult.Ok(new
+            {
+                Id = request.Route("id"),
+                Search = request.Query.GetValueOrDefault("q"),
+                Agent = request.Services.GetRequiredService<IRequestContext>().UserAgent,
+                Shared = request.Services.GetRequiredService<Shared>().Value,
+            })));
+
+            routes.Post<Note>("/notes", (_, note) => Task.FromResult(ApiResult.Created(note)));
+
+            routes.Post("/notes/upload", request => Task.FromResult(ApiResult.Ok(new
+            {
+                request.Gateway.IsBase64Encoded,
+                Bytes = Convert.FromBase64String(request.Gateway.Body!).Length,
+            })));
+
+            routes.Get("/notes/go", _ => Task.FromResult(ApiResult.Redirect("https://example.com/next")));
+        }
+    }
+
+    private sealed class Ticks
+    {
+        public int Count;
+    }
+
+    private sealed class TickHandler : ScheduledHandler
+    {
+        public override void ConfigureServices(IServiceCollection services, IConfiguration configuration) =>
+            services.AddSingleton<Ticks>();
+
+        protected override Task RunAsync(IServiceProvider services, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref services.GetRequiredService<Ticks>().Count);
+            return Task.CompletedTask;
+        }
+    }
+
+    private IHost _host = null!;
+    private HttpClient _client = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        var notes = new NotesHandler();
+        var configuration = new ConfigurationBuilder().Build();
+
+        _host = await new HostBuilder()
+            .ConfigureWebHost(web => web
+                .UseTestServer()
+                .ConfigureServices(services => services
+                    .AddRouting()
+                    .AddLambdaHandler(notes, configuration)
+                    .AddScheduledLambda(new TickHandler(), configuration, "tick", TimeSpan.FromMilliseconds(40)))
+                .Configure(app =>
+                {
+                    app.UseRouting();
+                    app.UseEndpoints(endpoints => endpoints.MapLambda("/notes", "notes-api", notes));
+                }))
+            .StartAsync();
+
+        _client = _host.GetTestClient();
+    }
+
+    public async ValueTask DisposeAsync() => await _host.StopAsync();
+
+    [Fact]
+    public async Task Get_PassesPathQueryAndHeaders_AndUsesTheHostsContainer()
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, "/notes/42?q=hello%20world");
+        request.Headers.UserAgent.ParseAdd("local-tests/1.0");
+
+        var response = await _client.SendAsync(request);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("application/json", response.Content.Headers.ContentType!.MediaType);
+        Assert.Equal("42", json.GetProperty("id").GetString());
+        Assert.Equal("hello world", json.GetProperty("search").GetString());
+        Assert.Equal("local-tests/1.0", json.GetProperty("agent").GetString());
+        Assert.Equal("shared container", json.GetProperty("shared").GetString());
+    }
+
+    [Fact]
+    public async Task Get_EncodedSegment_IsDecodedExactlyOnce()
+    {
+        var json = await _client.GetFromJsonAsync<JsonElement>("/notes/50%2525");
+
+        Assert.Equal("50%25", json.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task Post_ForwardsJsonBody()
+    {
+        var response = await _client.PostAsJsonAsync("/notes", new Note("remember"));
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal("remember", json.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task Post_ChunkedBodyWithoutContentLength_IsStillRead()
+    {
+        var content = new StreamContent(new MemoryStream("""{"text":"streamed"}"""u8.ToArray()));
+        content.Headers.ContentType = new("application/json");
+        var request = new HttpRequestMessage(HttpMethod.Post, "/notes") { Content = content };
+        request.Headers.TransferEncodingChunked = true;
+
+        var response = await _client.SendAsync(request);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal("streamed", json.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task Post_BinaryBody_ArrivesBase64Encoded()
+    {
+        var bytes = new byte[] { 0xFF, 0x00, 0xFE, 0x80, 0x01 };
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new("application/octet-stream");
+
+        var response = await _client.PostAsync("/notes/upload", content);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.True(json.GetProperty("isBase64Encoded").GetBoolean());
+        Assert.Equal(bytes.Length, json.GetProperty("bytes").GetInt32());
+    }
+
+    [Fact]
+    public async Task Redirect_IsReturnedToCaller()
+    {
+        var response = await _client.GetAsync("/notes/go");
+
+        Assert.Equal(HttpStatusCode.Found, response.StatusCode);
+        Assert.Equal("https://example.com/next", response.Headers.Location!.ToString());
+    }
+
+    [Fact]
+    public async Task UnknownRouteUnderPrefix_Returns404FromHandler()
+    {
+        var response = await _client.GetAsync("/notes/a/b/c");
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal("Not found", json.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task ScheduledHandler_RunsOnTheHostsTimer()
+    {
+        var ticks = _host.Services.GetRequiredService<Ticks>();
+
+        for (var attempt = 0; attempt < 100 && Volatile.Read(ref ticks.Count) < 2; attempt++)
+            await Task.Delay(20);
+
+        Assert.True(Volatile.Read(ref ticks.Count) >= 2);
+    }
+}

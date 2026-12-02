@@ -1,0 +1,29 @@
+# bloop-framework
+
+Generic, architecture-agnostic building blocks shared by every Bloop product. Nothing here knows about a particular product or platform structure.
+
+## Layout
+
+- `Bloop` — general-purpose types: security helpers (`ISecretProtector`, PKCE, opaque tokens), `Bloop.Net` (an HTTP handler that only reaches the public internet), extensions.
+- `Bloop.AWS.Lambda` — `LambdaHost`, the in-Lambda router (`RoutedHandler`), `ScheduledHandler`, `QueueHandler<T>` and telemetry.
+- `Bloop.AWS.Lambda.LocalHost` — runs the same handlers under Kestrel for local debugging and self-hosting.
+- `Bloop.EntityFramework` — provider-neutral EF Core helpers (read-only contexts, unit of work).
+- `Bloop.EntityFramework.PostgreSql` — model-driven schema helpers (`EnsureTablesAsync`, `EnsureColumnAsync`, `EnsureIndexAsync` and friends), the migration runner, shared connections and `TemporaryDatabase` for tests.
+- `Bloop.OAuth` — OAuth 2 / OpenID Connect client and id-token validation.
+- `Bloop.WebApi` — what an API needs regardless of host: request context, bearer authentication contract, API exceptions.
+- `Bloop.IntegrationTests` — the step-based runner used for tests against a deployed stack.
+- `client/` — `Bloop.Client` (API client base, secure store and browser abstractions) and `Bloop.Client.Desktop`.
+
+## Build and test
+
+```bash
+dotnet test --solution Bloop.slnx
+```
+
+Tests that need a real database are reported as skipped unless `BLOOP_TEST_PG` holds a PostgreSQL 16+ connection string for a server where they may create and drop temporary databases.
+
+## Conventions
+
+- Package versions live in `Directory.Packages.props`; `CoreFramework` and the product repositories import it, so a version is stated once.
+- Schema changes go through the model-driven helpers. No raw SQL and no EF migrations.
+- File-scoped namespaces, LF line endings (`.editorconfig`).

@@ -15,4 +15,4 @@ indent_size = 2
 trim_trailing_whitespace = false
 
 [*.cs]
-csharp_style_namespace_declarations = block_scoped
+csharp_style_namespace_declarations = file_scoped

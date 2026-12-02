@@ -1,20 +1,17 @@
 using System.Net;
 
-namespace Bloop.WebApi
+namespace Bloop.WebApi;
+
+public class WebApiException : Exception
 {
-    public class WebApiException : Exception
+    public HttpStatusCode StatusCode { get; }
+
+    public WebApiException(string message) : this(HttpStatusCode.BadRequest, message)
     {
-        public HttpStatusCode StatusCode { get; private set; }
+    }
 
-        public WebApiException(string message) :
-            this(HttpStatusCode.BadRequest, message)
-        {
-        }
-
-        public WebApiException(HttpStatusCode statusCode, string message) :
-            base(message)
-        {
-            this.StatusCode = statusCode;
-        }
+    public WebApiException(HttpStatusCode statusCode, string message) : base(message)
+    {
+        StatusCode = statusCode;
     }
 }

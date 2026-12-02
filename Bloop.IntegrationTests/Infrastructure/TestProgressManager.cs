@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace Bloop.IntegrationTests.Infrastructure;
 
@@ -20,11 +19,9 @@ public sealed class TestProgressData
 
 public sealed class TestProgressManager(string filePath = "test-progress.json")
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    };
+    // The file holds bearer tokens so that an interrupted run can resume; keep it out of
+    // version control.
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     public TestProgressData? Load()
     {
