@@ -27,10 +27,9 @@ public class PostgresDdlTests
     [Fact]
     public async Task Migration_CreatesTablesWithCrossSchemaForeignKey()
     {
-        if (ServerConnectionString == null)
-            return;
+        Assert.SkipWhen(ServerConnectionString == null, "BLOOP_TEST_PG is not set");
 
-        var connectionString = new NpgsqlConnectionStringBuilder(ServerConnectionString)
+        var connectionString = new NpgsqlConnectionStringBuilder(ServerConnectionString!)
         {
             Database = $"bloop_test_{Guid.NewGuid():N}",
         }.ConnectionString;

@@ -39,7 +39,7 @@ public class LocalHostTests : IAsyncLifetime
     private IHost _host = null!;
     private HttpClient _client = null!;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         _host = await new HostBuilder()
             .ConfigureWebHost(web => web
@@ -56,7 +56,7 @@ public class LocalHostTests : IAsyncLifetime
         _client = _host.GetTestClient();
     }
 
-    public async Task DisposeAsync() => await _host.StopAsync();
+    public async ValueTask DisposeAsync() => await _host.StopAsync();
 
     [Fact]
     public async Task Get_PassesPathQueryAndHeadersToHandler()

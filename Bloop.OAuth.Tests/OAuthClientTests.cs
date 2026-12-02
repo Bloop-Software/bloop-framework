@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.Net;
 using System.Web;
 using Xunit;
@@ -7,11 +8,6 @@ namespace Bloop.OAuth.Tests;
 public class OAuthClientTests
 {
     private static readonly OAuthProvider Provider = OAuthProvider.Google("client-1", "secret-1");
-
-    private sealed class FixedTime(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
 
     private static Dictionary<string, string> ParseForm(string? body)
     {
@@ -72,7 +68,7 @@ public class OAuthClientTests
         var now = new DateTimeOffset(2026, 11, 14, 10, 0, 0, TimeSpan.Zero);
         var http = new StubHttpHandler().RespondJson(
             """{"access_token":"at","refresh_token":"rt","id_token":"idt","expires_in":3600,"scope":"openid email","token_type":"Bearer"}""");
-        var client = new OAuthClient(new HttpClient(http), new FixedTime(now));
+        var client = new OAuthClient(new HttpClient(http), new FakeTimeProvider(now));
 
         var tokens = await client.ExchangeCodeAsync(Provider, "the-code", "https://x/cb", "verifier");
 

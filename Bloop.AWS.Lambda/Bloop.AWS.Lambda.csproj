@@ -1,36 +1,30 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
 
-	<ItemGroup>
-		<FrameworkReference Include="Microsoft.AspNetCore.App" />
-	</ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Amazon.Lambda.APIGatewayEvents" />
+    <PackageReference Include="Amazon.Lambda.Core" />
+    <PackageReference Include="Amazon.Lambda.Serialization.SystemTextJson" />
+    <PackageReference Include="Destructurama.Attributed" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
+    <PackageReference Include="Serilog" />
+    <PackageReference Include="Serilog.Extensions.Logging" />
+    <PackageReference Include="Serilog.Sinks.Console" />
+    <PackageReference Include="Serilog.Sinks.OpenTelemetry" />
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" />
+  </ItemGroup>
 
-	<ItemGroup>
-		<PackageReference Include="Amazon.Lambda.APIGatewayEvents" Version="3.0.0" />
-		<PackageReference Include="Amazon.Lambda.Core" Version="3.0.0" />
-		<PackageReference Include="Amazon.Lambda.Serialization.SystemTextJson" Version="3.0.0" />
-		<PackageReference Include="Destructurama.Attributed" Version="4.*" />
-		<PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.*" />
-		<PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.*" />
-		<PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.*" />
-		<PackageReference Include="Serilog" Version="4.*" />
-		<PackageReference Include="Serilog.Extensions.Logging" Version="8.*" />
-		<PackageReference Include="Serilog.Sinks.Console" Version="6.*" />
-		<PackageReference Include="Serilog.Sinks.OpenTelemetry" Version="4.*" />
-		<PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.18.0" />
-	</ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Bloop.WebApi\Bloop.WebApi.csproj" />
+  </ItemGroup>
 
-	<ItemGroup>
-	  <ProjectReference Include="..\Bloop.WebApi\Bloop.WebApi.csproj" />
-	</ItemGroup>
-
-	<ItemGroup>
-		<InternalsVisibleTo Include="Bloop.AWS.Lambda.Tests" />
-	</ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bloop.AWS.Lambda.Tests" />
+  </ItemGroup>
 
 </Project>
