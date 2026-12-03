@@ -3,17 +3,20 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry;
+using OpenTelemetry.Exporter;
 using OpenTelemetry.Logs;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Serilog;
+using Serilog.Events;
 
 namespace Bloop.AWS.Lambda;
 
-// Logging and telemetry for a handler that owns its container. Logs always go to the
-// console, which Lambda forwards to CloudWatch. When an OTLP endpoint is configured,
-// logs, traces and metrics are also exported there.
+// Logging and telemetry for a handler that owns its container. Without an OTLP endpoint
+// every log goes to the console, which Lambda forwards to CloudWatch. With one, logs,
+// traces and metrics are exported there and the console keeps only errors, so CloudWatch
+// stays a record of what went wrong when the export itself could not run.
 public sealed class LambdaTelemetry(IServiceProvider services)
 {
     private const int FlushTimeoutMilliseconds = 2000;
@@ -49,8 +52,18 @@ public static class LambdaTelemetryExtensions
             var useOtlp = !string.IsNullOrEmpty(configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]);
             var serviceName = configuration["OTEL_SERVICE_NAME"] ?? "bloop";
 
+            // The exporter reads its endpoint from the environment by itself. The headers
+            // carry the credential, which may come from a secret instead, so they are
+            // taken from configuration.
+            void ConfigureExporter(OtlpExporterOptions exporter)
+            {
+                var headers = configuration["OTEL_EXPORTER_OTLP_HEADERS"];
+                if (!string.IsNullOrEmpty(headers))
+                    exporter.Headers = headers;
+            }
+
             var console = new LoggerConfiguration()
-                .MinimumLevel.Information()
+                .MinimumLevel.Is(useOtlp ? LogEventLevel.Error : LogEventLevel.Information)
                 .Enrich.FromLogContext()
                 .Destructure.With<SensitiveDestructuringPolicy>()
                 .WriteTo.Console()
@@ -66,7 +79,7 @@ public static class LambdaTelemetryExtensions
                     {
                         options.SetResourceBuilder(ResourceBuilder.CreateDefault().AddService(serviceName));
                         options.IncludeFormattedMessage = true;
-                        options.AddOtlpExporter();
+                        options.AddOtlpExporter(ConfigureExporter);
                     });
             });
 
@@ -76,13 +89,13 @@ public static class LambdaTelemetryExtensions
                     .ConfigureResource(resource => resource.AddService(serviceName))
                     .AddHttpClientInstrumentation(options =>
                         options.FilterHttpRequestMessage = request => !request.HasSensitiveAddress())
-                    .AddOtlpExporter()
+                    .AddOtlpExporter(ConfigureExporter)
                     .Build());
 
                 services.AddSingleton(_ => Sdk.CreateMeterProviderBuilder()
                     .ConfigureResource(resource => resource.AddService(serviceName))
                     .AddHttpClientInstrumentation()
-                    .AddOtlpExporter()
+                    .AddOtlpExporter(ConfigureExporter)
                     .Build());
             }
 

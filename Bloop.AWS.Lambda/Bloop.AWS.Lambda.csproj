@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Bloop\Bloop.csproj" />
+    <ProjectReference Include="..\Bloop.AWS.Secrets\Bloop.AWS.Secrets.csproj" />
     <ProjectReference Include="..\Bloop.WebApi\Bloop.WebApi.csproj" />
   </ItemGroup>
 

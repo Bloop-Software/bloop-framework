@@ -1,4 +1,6 @@
 using Amazon.Lambda.Core;
+using Bloop.AWS.Secrets;
+using Bloop.Hosting;
 using Bloop.WebApi;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,7 +25,21 @@ public abstract class LambdaHost
     // build is not cached, so a transient start-up failure does not poison the instance.
     private static readonly ConcurrentDictionary<Type, Lazy<ServiceProvider>> OwnedProviders = new();
 
+    private static readonly ConcurrentDictionary<Type, bool> SnapshotHooked = new();
+
     private IServiceProvider? _hostServices;
+
+    protected LambdaHost()
+    {
+        // SnapStart only honours hooks registered while Lambda constructs the handler.
+        // Outside Lambda nothing ever takes a snapshot, so they would only pile up.
+        if (Environment.GetEnvironmentVariable("AWS_LAMBDA_FUNCTION_NAME") != null
+            && SnapshotHooked.TryAdd(GetType(), true))
+        {
+            SnapshotRestore.RegisterBeforeSnapshot(() => WarmUpForSnapshotAsync(CancellationToken.None));
+            SnapshotRestore.RegisterAfterRestore(DiscardOwnedServicesAsync);
+        }
+    }
 
     public virtual void ConfigureServices(IServiceCollection services, IConfiguration configuration) { }
 
@@ -75,9 +91,27 @@ public abstract class LambdaHost
         }
     }
 
+    internal async ValueTask WarmUpForSnapshotAsync(CancellationToken cancellationToken)
+    {
+        await using var scope = RootServices.CreateAsyncScope();
+
+        foreach (var warmUp in scope.ServiceProvider.GetServices<ISnapshotWarmUp>())
+            await warmUp.WarmUpAsync(cancellationToken);
+    }
+
+    // A process resumed from a snapshot still holds what the snapshot read: secrets that
+    // may have rotated since, and connections that no longer exist. Dropping the
+    // container makes the first invocation build a new one from current settings, which
+    // is quick because the code is already loaded and compiled.
+    internal async ValueTask DiscardOwnedServicesAsync()
+    {
+        if (OwnedProviders.TryRemove(GetType(), out var provider) && provider.IsValueCreated)
+            await provider.Value.DisposeAsync();
+    }
+
     private ServiceProvider BuildOwnedProvider()
     {
-        var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+        var configuration = new ConfigurationBuilder().AddEnvironmentVariables().AddSecretsManager().Build();
 
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(configuration);

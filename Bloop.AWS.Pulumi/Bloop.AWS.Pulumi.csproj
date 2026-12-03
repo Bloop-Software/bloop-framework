@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- A namespace ending in .Pulumi would hide the Pulumi SDK's own root namespace. -->
+    <RootNamespace>Bloop.AWS.Deploy</RootNamespace>
+    <!-- Pulumi brings in an old OpenTelemetry with known vulnerabilities; this lifts it to the pinned version. -->
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Pulumi" />
+    <PackageReference Include="Pulumi.Aws" />
+  </ItemGroup>
+
+</Project>
