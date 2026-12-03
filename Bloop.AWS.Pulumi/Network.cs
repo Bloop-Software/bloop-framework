@@ -4,8 +4,10 @@ using Aws = Pulumi.Aws;
 namespace Bloop.AWS.Deploy;
 
 // UseNatGateway false puts a small instance in its place: a fraction of the cost, at the
-// price of patching it and losing outbound access while it restarts.
-public sealed record NetworkArgs(string Prefix, bool UseNatGateway = true, string CidrPrefix = "10.20");
+// price of patching it and losing outbound access while it restarts. The instance keeps
+// the image it was created from until NatImageId names another, which replaces it.
+public sealed record NetworkArgs(
+    string Prefix, bool UseNatGateway = true, string CidrPrefix = "10.20", string? NatImageId = null);
 
 // OutboundRoute is what gives the private subnets a way out. Anything that calls an AWS
 // service or the internet as it starts must wait for it.
@@ -20,6 +22,8 @@ public sealed record NetworkResult(
 // that nothing on the internet can reach; the functions reach the internet through NAT.
 public static class Network
 {
+    private const string NatImageParameter = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+
     private const string AnyAddress = "0.0.0.0/0";
 
     public static NetworkResult Create(NetworkArgs args, CustomResourceOptions? options = null)
@@ -155,12 +159,12 @@ public static class Network
         NetworkArgs args, Aws.Ec2.Vpc vpc, Aws.Ec2.Subnet publicSubnet, Aws.Ec2.RouteTable privateRoutes,
         Aws.Ec2.InternetGateway internetGateway, CustomResourceOptions? options)
     {
-        var image = Aws.Ssm.GetParameter.Invoke(
-            new Aws.Ssm.GetParameterInvokeArgs
-            {
-                Name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64",
-            },
-            new InvokeOptions { Provider = options?.Provider });
+        // A new image is published every few weeks. Following it would replace the
+        // instance, and cut outbound access, on whichever deployment happened to come
+        // next, so the newest image is only what a new instance starts from.
+        var instanceOptions = DependsOn(options, internetGateway);
+        if (args.NatImageId == null)
+            instanceOptions.IgnoreChanges.Add("ami");
 
         var securityGroup = new Aws.Ec2.SecurityGroup("nat-sg", new Aws.Ec2.SecurityGroupArgs
         {
@@ -180,11 +184,9 @@ public static class Network
             Tags = Name(args, "nat"),
         }, options);
 
-        // The image id is public information that the parameter store happens to mark
-        // secret; left secret it would force the whole instance to be treated as one.
         var instance = new Aws.Ec2.Instance("nat-instance", new Aws.Ec2.InstanceArgs
         {
-            Ami = Output.Unsecret(image.Apply(parameter => parameter.Value)),
+            Ami = args.NatImageId is { } imageId ? imageId : NewestImage(options),
             InstanceType = "t4g.nano",
             SubnetId = publicSubnet.Id,
             VpcSecurityGroupIds = { securityGroup.Id },
@@ -204,7 +206,7 @@ public static class Network
                 """,
             MetadataOptions = new Aws.Ec2.Inputs.InstanceMetadataOptionsArgs { HttpTokens = "required" },
             Tags = Name(args, "nat"),
-        }, DependsOn(options, internetGateway));
+        }, instanceOptions);
 
         return new Aws.Ec2.Route("private-internet-route", new Aws.Ec2.RouteArgs
         {
@@ -213,6 +215,13 @@ public static class Network
             NetworkInterfaceId = instance.PrimaryNetworkInterfaceId,
         }, options);
     }
+
+    // The image id is public information that the parameter store happens to mark secret;
+    // left secret it would force the whole instance to be treated as one.
+    private static Output<string> NewestImage(CustomResourceOptions? options) =>
+        Output.Unsecret(Aws.Ssm.GetParameter.Invoke(
+            new Aws.Ssm.GetParameterInvokeArgs { Name = NatImageParameter },
+            new InvokeOptions { Provider = options?.Provider }).Apply(parameter => parameter.Value));
 
     private static Aws.Ec2.Inputs.SecurityGroupEgressArgs AllowAllOutbound() => new()
     {
