@@ -1,8 +1,12 @@
 using Pulumi;
 using Aws = Pulumi.Aws;
+using Random = Pulumi.Random;
 
 namespace Bloop.AWS.Deploy;
 
+// Protect makes AWS refuse to delete the instance. SkipFinalSnapshot decides what is left
+// once it is deleted: nothing, or a snapshot of the data as it was. They are separate so
+// that lifting the protection to retire a database does not also throw its data away.
 public sealed record DatabaseArgs(
     string Prefix,
     string DatabaseName,
@@ -12,7 +16,8 @@ public sealed record DatabaseArgs(
     bool MultiAz = false,
     bool Protect = true,
     int BackupRetentionDays = 7,
-    int MaxPoolSize = 2);
+    int MaxPoolSize = 2,
+    bool SkipFinalSnapshot = false);
 
 // ConnectionString carries no user or password. Those live in the secret RDS manages,
 // which the functions read at start-up.
@@ -55,11 +60,18 @@ public static class Database
             BackupRetentionPeriod = args.BackupRetentionDays,
             CopyTagsToSnapshot = true,
             DeletionProtection = args.Protect,
-            SkipFinalSnapshot = !args.Protect,
+            SkipFinalSnapshot = args.SkipFinalSnapshot,
         };
 
-        if (args.Protect)
-            instanceArgs.FinalSnapshotIdentifier = $"{args.Prefix}-database-final";
+        if (!args.SkipFinalSnapshot)
+        {
+            // A snapshot name can be used once, so a stack that is put back up after
+            // being torn down must not ask for the name its predecessor used.
+            var incarnation = new Random.RandomId(
+                "database-final-snapshot", new Random.RandomIdArgs { ByteLength = 4 }, options);
+
+            instanceArgs.FinalSnapshotIdentifier = Output.Format($"{args.Prefix}-database-final-{incarnation.Hex}");
+        }
 
         var instance = new Aws.Rds.Instance("database", instanceArgs, options);
 

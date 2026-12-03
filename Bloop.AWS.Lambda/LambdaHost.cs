@@ -27,6 +27,8 @@ public abstract class LambdaHost
 
     private static readonly ConcurrentDictionary<Type, bool> SnapshotHooked = new();
 
+    private static readonly ConcurrentDictionary<Type, long> StaleDiscards = new();
+
     private IServiceProvider? _hostServices;
 
     protected LambdaHost()
@@ -53,6 +55,15 @@ public abstract class LambdaHost
 
     private bool OwnsServices => _hostServices == null;
 
+    // How soon after dropping its services over stale settings a function may do so
+    // again. A setting that is simply wrong then costs a rebuild now and again instead
+    // of one per invocation.
+    internal static TimeSpan StaleDiscardInterval { get; set; } = TimeSpan.FromSeconds(10);
+
+    // A failure this kind of handler turns into an answer for its caller. It describes
+    // the caller's mistake, not a fault here, so it is not logged as one.
+    protected virtual bool IsAnswerForTheCaller(Exception exception) => false;
+
     // Runs one invocation in its own scope. Failures are logged here with the full
     // exception and rethrown for the handler kind to translate.
     protected async Task<TResult> InvokeAsync<TResult>(
@@ -75,12 +86,16 @@ public abstract class LambdaHost
 
             return await invocation(scope.ServiceProvider, deadline.Token);
         }
-        catch (Exception ex) when (ex is not WebApiException)
+        catch (Exception ex) when (!IsAnswerForTheCaller(ex))
         {
             if (logger != null)
                 logger.LogError(ex, "Invocation {RequestId} of {Handler} failed", context.AwsRequestId, GetType().Name);
             else
                 context.Logger.LogError($"Invocation {context.AwsRequestId} of {GetType().Name} failed: {ex}");
+
+            if (await DiscardStaleServicesAsync(ex))
+                context.Logger.LogWarning(
+                    $"{GetType().Name} was refused with the settings it started with and will read them again");
 
             throw;
         }
@@ -107,6 +122,27 @@ public abstract class LambdaHost
     {
         if (OwnedProviders.TryRemove(GetType(), out var provider) && provider.IsValueCreated)
             await provider.Value.DisposeAsync();
+    }
+
+    // A function keeps the settings it read when it started, and some of them change
+    // underneath it: a database password is rotated without anything being deployed.
+    // When a failure says so, the container is dropped and the next invocation builds
+    // one from current settings. The invocation that found out has still failed.
+    private async ValueTask<bool> DiscardStaleServicesAsync(Exception exception)
+    {
+        if (!OwnsServices || !OwnedProviders.TryGetValue(GetType(), out var provider) || !provider.IsValueCreated)
+            return false;
+
+        if (!provider.Value.GetServices<IStaleSettingsDetector>().Any(d => d.IndicatesStaleSettings(exception)))
+            return false;
+
+        var now = Environment.TickCount64;
+        if (StaleDiscards.TryGetValue(GetType(), out var last) && now - last < StaleDiscardInterval.TotalMilliseconds)
+            return false;
+
+        StaleDiscards[GetType()] = now;
+        await DiscardOwnedServicesAsync();
+        return true;
     }
 
     private ServiceProvider BuildOwnedProvider()

@@ -1,4 +1,8 @@
+using Bloop.Hosting;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Xunit;
 
 namespace Bloop.EntityFramework.PostgreSql.Tests;
@@ -33,5 +37,41 @@ public class GeneratedSqlTests
         Assert.Contains("GENERATED ALWAYS AS IDENTITY", sql);
         Assert.Contains("DEFAULT ('{}'::jsonb)", sql);
         Assert.Contains("DEFAULT 1", sql);
+    }
+}
+
+public class RejectedCredentialsDetectorTests
+{
+    private static readonly RejectedCredentialsDetector Detector = new();
+
+    private static PostgresException Postgres(string sqlState) => new("refused", "FATAL", "FATAL", sqlState);
+
+    [Theory]
+    [InlineData(PostgresErrorCodes.InvalidPassword)]
+    [InlineData(PostgresErrorCodes.InvalidAuthorizationSpecification)]
+    public void RefusedUserOrPassword_MeansTheSettingsAreStale_HoweverDeeplyItIsWrapped(string sqlState)
+    {
+        Assert.True(Detector.IndicatesStaleSettings(Postgres(sqlState)));
+        Assert.True(Detector.IndicatesStaleSettings(
+            new InvalidOperationException("outer", new DbUpdateException("save failed", Postgres(sqlState)))));
+    }
+
+    [Fact]
+    public void AnyOtherFailure_DoesNot()
+    {
+        Assert.False(Detector.IndicatesStaleSettings(Postgres(PostgresErrorCodes.UniqueViolation)));
+        Assert.False(Detector.IndicatesStaleSettings(Postgres(PostgresErrorCodes.TooManyConnections)));
+        Assert.False(Detector.IndicatesStaleSettings(new TimeoutException()));
+        Assert.False(Detector.IndicatesStaleSettings(new NpgsqlException("connection refused")));
+    }
+
+    [Fact]
+    public void SharedConnection_RegistersTheDetectorOnce()
+    {
+        var services = new ServiceCollection();
+        services.AddSharedNpgsqlConnection("Host=db.invalid");
+        services.AddSharedNpgsqlConnection("Host=db.invalid");
+
+        Assert.Single(services, d => d.ServiceType == typeof(IStaleSettingsDetector));
     }
 }
