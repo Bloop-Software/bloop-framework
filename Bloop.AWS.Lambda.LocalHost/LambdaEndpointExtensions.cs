@@ -147,7 +147,9 @@ public static class LambdaHostingExtensions
 
             try
             {
-                while (await timer.WaitForNextTickAsync(stoppingToken))
+                // Once as the host starts, so a job that runs daily is not put off by
+                // every restart, and then on the timer.
+                do
                 {
                     try
                     {
@@ -159,6 +161,7 @@ public static class LambdaHostingExtensions
                         // Already logged by the handler; the next tick tries again.
                     }
                 }
+                while (await timer.WaitForNextTickAsync(stoppingToken));
             }
             catch (OperationCanceledException)
             {

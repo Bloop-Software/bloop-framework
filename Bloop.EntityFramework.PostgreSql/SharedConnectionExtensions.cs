@@ -1,3 +1,4 @@
+using Bloop.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -19,6 +20,7 @@ public static class SharedConnectionExtensions
         {
             services.TryAddSingleton(provider => NpgsqlDataSource.Create(connectionString(provider)));
             services.TryAddScoped(provider => provider.GetRequiredService<NpgsqlDataSource>().CreateConnection());
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IStaleSettingsDetector, RejectedCredentialsDetector>());
             return services;
         }
     }

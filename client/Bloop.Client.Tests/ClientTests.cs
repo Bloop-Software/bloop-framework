@@ -125,6 +125,29 @@ public class ApiClientBaseTests
         Assert.Contains("could not be read", ex.Message);
     }
 
+    // An unknown name and a known one the runtime has switched off fail differently.
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "x-no-such-charset", "could not be read")]
+    [InlineData(HttpStatusCode.BadGateway, "x-no-such-charset", "502")]
+    [InlineData(HttpStatusCode.OK, "utf-7", "could not be read")]
+    [InlineData(HttpStatusCode.BadGateway, "utf-7", "502")]
+    public async Task BodyInACharacterSetThisDeviceCannotRead_ThrowsApiException(
+        HttpStatusCode status, string charset, string expected)
+    {
+        var handler = new RecordingHandler(_ =>
+        {
+            var response = new HttpResponseMessage(status) { Content = new ByteArrayContent("{}"u8.ToArray()) };
+            response.Content.Headers.TryAddWithoutValidation("Content-Type", $"application/json; charset={charset}");
+            return response;
+        });
+        var api = new WidgetApi(new HttpClient(handler), new ApiEndpoint { BaseAddress = new Uri("https://host.example/") });
+
+        var ex = await Assert.ThrowsAsync<ApiException>(() => api.GetWidgetAsync());
+
+        Assert.Equal(status, ex.StatusCode);
+        Assert.Contains(expected, ex.Message);
+    }
+
     private sealed class CancellableApi(HttpClient http, ApiEndpoint endpoint) : ApiClientBase(http, endpoint)
     {
         public Task<Widget> GetAsync(CancellationToken cancellationToken) =>

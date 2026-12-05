@@ -14,6 +14,8 @@ public abstract class RoutedHandler : LambdaHost
 
     protected abstract void MapRoutes(RouteBuilder routes);
 
+    protected override bool IsAnswerForTheCaller(Exception exception) => exception is WebApiException;
+
     // Declared on the method so that it applies whichever assembly the deriving handler
     // lives in; no handler project needs its own serializer declaration.
     [LambdaSerializer(typeof(DefaultLambdaJsonSerializer))]
