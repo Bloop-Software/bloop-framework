@@ -55,7 +55,7 @@ public abstract class RoutedHandler : LambdaHost
         }
         catch (WebApiException ex)
         {
-            return GatewayResponses.Error(ex.StatusCode, ex.Message);
+            return GatewayResponses.Error(ex.StatusCode, ex.Message, ex.Code);
         }
         catch (OperationCanceledException)
         {

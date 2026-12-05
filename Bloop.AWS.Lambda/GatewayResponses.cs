@@ -1,3 +1,4 @@
+using Bloop.WebApi;
 using Amazon.Lambda.APIGatewayEvents;
 using System.Net;
 using System.Text.Json;
@@ -16,12 +17,12 @@ internal static class GatewayResponses
         RespectRequiredConstructorParameters = true,
     };
 
-    public static APIGatewayHttpApiV2ProxyResponse Error(HttpStatusCode statusCode, string detail) =>
+    public static APIGatewayHttpApiV2ProxyResponse Error(HttpStatusCode statusCode, string detail, string? code = null) =>
         new()
         {
             StatusCode = (int)statusCode,
             Headers = new Dictionary<string, string> { ["Content-Type"] = JsonContentType },
-            Body = Serialize(new { detail }),
+            Body = Serialize(new { detail, code = code ?? ErrorCodes.For(statusCode) }),
         };
 
     public static string Serialize(object? value) =>

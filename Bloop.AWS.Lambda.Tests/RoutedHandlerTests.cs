@@ -61,6 +61,9 @@ public class RoutedHandlerTests
 
             routes.Get("/items/boom", _ => throw new InvalidOperationException("secret detail"));
 
+            routes.Get("/items/full", _ =>
+                throw new WebApiException(HttpStatusCode.Conflict, "item_full", "The item is full"));
+
             routes.Get("/items/slow", async request =>
             {
                 await Task.Delay(TimeSpan.FromSeconds(30), request.CancellationToken);
@@ -258,7 +261,26 @@ public class RoutedHandlerTests
 
         Assert.Equal(500, response.StatusCode);
         Assert.Equal("An error occurred", Json(response).GetProperty("detail").GetString());
+        Assert.Equal("server_error", Json(response).GetProperty("code").GetString());
         Assert.DoesNotContain("secret detail", response.Body);
+    }
+
+    [Fact]
+    public async Task Handle_WebApiExceptionWithACode_ReturnsTheCodeBesideTheDetail()
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/items/full"));
+
+        Assert.Equal(409, response.StatusCode);
+        Assert.Equal("item_full", Json(response).GetProperty("code").GetString());
+        Assert.Equal("The item is full", Json(response).GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task Handle_UnknownRoute_ReportsTheNotFoundCode()
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/nowhere"));
+
+        Assert.Equal("not_found", Json(response).GetProperty("code").GetString());
     }
 
     [Fact]

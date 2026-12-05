@@ -66,13 +66,15 @@ public class ApiClientBaseTests
     [Fact]
     public async Task ErrorResponse_ThrowsApiExceptionWithServerDetail()
     {
-        var handler = new RecordingHandler(_ => Json(HttpStatusCode.Conflict, """{"detail":"Already exists"}"""));
+        var handler = new RecordingHandler(_ =>
+            Json(HttpStatusCode.Conflict, """{"detail":"Already exists","code":"widget_exists"}"""));
         var api = new WidgetApi(new HttpClient(handler), new ApiEndpoint { BaseAddress = new Uri("https://host.example/") });
 
         var ex = await Assert.ThrowsAsync<ApiException>(() => api.CreateAsync(new Widget("Cog", 5)));
 
         Assert.Equal(HttpStatusCode.Conflict, ex.StatusCode);
         Assert.Equal("Already exists", ex.Message);
+        Assert.Equal("widget_exists", ex.Code);
     }
 
     [Fact]
