@@ -164,7 +164,9 @@ public static class Network
         // starts, so its own way out has to be complete before it exists. A new image is
         // published every few weeks. Following it would replace the instance, and cut
         // outbound access, on whichever deployment happened to come next, so the newest
-        // image is only what a new instance starts from.
+        // image is only what a new instance starts from. In its 512 MB, dnf is killed for
+        // lack of memory unless it can swap. What it runs at start only runs on its first
+        // start, so a change to that replaces it.
         var instanceOptions = DependsOn(options, wayOut);
         if (args.NatImageId == null)
             instanceOptions.IgnoreChanges.Add("ami");
@@ -195,9 +197,15 @@ public static class Network
             VpcSecurityGroupIds = { securityGroup.Id },
             AssociatePublicIpAddress = true,
             SourceDestCheck = false,
+            UserDataReplaceOnChange = true,
             UserData = """
                 #!/bin/bash
                 set -euo pipefail
+                dd if=/dev/zero of=/swapfile bs=1M count=1024
+                chmod 600 /swapfile
+                mkswap /swapfile
+                swapon /swapfile
+                echo "/swapfile none swap defaults 0 0" >> /etc/fstab
                 for attempt in 1 2 3 4 5 6; do
                     dnf install -y iptables-services && break
                     sleep 10
