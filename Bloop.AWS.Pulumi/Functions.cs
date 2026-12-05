@@ -9,6 +9,9 @@ namespace Bloop.AWS.Deploy;
 // missing here is simply unreachable. SnapStart is for functions that answer people: it
 // makes publishing slower and gains nothing for a job nobody waits on. ReadableSecretArns
 // are secrets this function alone may read, on top of those every function may.
+// ReservedConcurrency caps how many copies run at once, and with them the database
+// connections they hold. An account can only reserve what its concurrency quota leaves
+// above 100, which on a new account is nothing, so it is unset unless asked for.
 public sealed record FunctionDefinition(
     string Name,
     string Handler,
@@ -17,7 +20,8 @@ public sealed record FunctionDefinition(
     string? Schedule = null,
     int TimeoutSeconds = 30,
     bool SnapStart = true,
-    IReadOnlyList<Output<string>>? ReadableSecretArns = null);
+    IReadOnlyList<Output<string>>? ReadableSecretArns = null,
+    int? ReservedConcurrency = null);
 
 // PermissionsBoundaryArn names a policy that caps what any function role can be granted,
 // whatever is attached to it later. With it, the role that deploys can be allowed to
@@ -99,7 +103,7 @@ public static class Functions
         CustomResourceOptions? options = null)
     {
         var functionName = $"{args.Prefix}-{definition.Name}";
-        var role = CreateRole(args, definition, options);
+        var (role, grants) = CreateRole(args, definition, options);
 
         var logGroup = new Aws.CloudWatch.LogGroup($"{definition.Name}-logs", new Aws.CloudWatch.LogGroupArgs
         {
@@ -137,10 +141,15 @@ public static class Functions
         if (definition.SnapStart)
             functionArgs.SnapStart = new Aws.Lambda.Inputs.FunctionSnapStartArgs { ApplyOn = "PublishedVersions" };
 
+        if (definition.ReservedConcurrency is { } reserved)
+            functionArgs.ReservedConcurrentExecutions = reserved;
+
+        // Publishing a version starts the function once, and it reads its secrets from
+        // inside the VPC as it starts, so what its role is granted must be in place first.
         var function = new Aws.Lambda.Function(
             definition.Name,
             functionArgs,
-            After(options, role, logGroup, args.Network.OutboundRoute));
+            After(options, [role, .. grants, logGroup, args.Network.OutboundRoute]));
 
         var alias = definition.SnapStart
             ? new Aws.Lambda.Alias($"{definition.Name}-{AliasName}", new Aws.Lambda.AliasArgs
@@ -173,7 +182,8 @@ public static class Functions
         return merged;
     }
 
-    private static Aws.Iam.Role CreateRole(FunctionsArgs args, FunctionDefinition definition, CustomResourceOptions? options)
+    private static (Aws.Iam.Role Role, IReadOnlyList<Resource> Grants) CreateRole(
+        FunctionsArgs args, FunctionDefinition definition, CustomResourceOptions? options)
     {
         var roleArgs = new Aws.Iam.RoleArgs
         {
@@ -195,17 +205,20 @@ public static class Functions
 
         var role = new Aws.Iam.Role($"{definition.Name}-role", roleArgs, options);
 
-        new Aws.Iam.RolePolicyAttachment($"{definition.Name}-vpc-access", new Aws.Iam.RolePolicyAttachmentArgs
+        var grants = new List<Resource>
         {
-            Role = role.Name,
-            PolicyArn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole",
-        }, options);
+            new Aws.Iam.RolePolicyAttachment($"{definition.Name}-vpc-access", new Aws.Iam.RolePolicyAttachmentArgs
+            {
+                Role = role.Name,
+                PolicyArn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole",
+            }, options),
+        };
 
         var readableSecrets = args.ReadableSecretArns.Concat(definition.ReadableSecretArns ?? []).ToList();
 
         if (readableSecrets.Count > 0)
         {
-            new Aws.Iam.RolePolicy($"{definition.Name}-secrets", new Aws.Iam.RolePolicyArgs
+            grants.Add(new Aws.Iam.RolePolicy($"{definition.Name}-secrets", new Aws.Iam.RolePolicyArgs
             {
                 Role = role.Name,
                 Policy = Output.All(readableSecrets).Apply(arns => JsonSerializer.Serialize(new
@@ -216,10 +229,10 @@ public static class Functions
                         new { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = arns },
                     },
                 })),
-            }, options);
+            }, options));
         }
 
-        return role;
+        return (role, grants);
     }
 
     private static void CreateSchedule(string functionName, DeployedFunction deployed, CustomResourceOptions? options)

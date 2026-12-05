@@ -70,14 +70,14 @@ public static class Network
             Tags = Name(args, "public"),
         }, options);
 
-        new Aws.Ec2.Route("public-internet-route", new Aws.Ec2.RouteArgs
+        var publicRoute = new Aws.Ec2.Route("public-internet-route", new Aws.Ec2.RouteArgs
         {
             RouteTableId = publicRoutes.Id,
             DestinationCidrBlock = AnyAddress,
             GatewayId = internetGateway.Id,
         }, options);
 
-        new Aws.Ec2.RouteTableAssociation("public-routes-association", new Aws.Ec2.RouteTableAssociationArgs
+        var publicAssociation = new Aws.Ec2.RouteTableAssociation("public-routes-association", new Aws.Ec2.RouteTableAssociationArgs
         {
             SubnetId = publicSubnet.Id,
             RouteTableId = publicRoutes.Id,
@@ -91,7 +91,8 @@ public static class Network
 
         var outboundRoute = args.UseNatGateway
             ? RouteThroughNatGateway(args, publicSubnet, privateRoutes, internetGateway, options)
-            : RouteThroughNatInstance(args, vpc, publicSubnet, privateRoutes, internetGateway, options);
+            : RouteThroughNatInstance(
+                args, vpc, publicSubnet, privateRoutes, [internetGateway, publicRoute, publicAssociation], options);
 
         for (var index = 0; index < privateSubnets.Count; index++)
         {
@@ -145,7 +146,7 @@ public static class Network
             AllocationId = address.Id,
             SubnetId = publicSubnet.Id,
             Tags = Name(args, "nat"),
-        }, DependsOn(options, internetGateway));
+        }, DependsOn(options, [internetGateway]));
 
         return new Aws.Ec2.Route("private-internet-route", new Aws.Ec2.RouteArgs
         {
@@ -157,12 +158,14 @@ public static class Network
 
     private static Aws.Ec2.Route RouteThroughNatInstance(
         NetworkArgs args, Aws.Ec2.Vpc vpc, Aws.Ec2.Subnet publicSubnet, Aws.Ec2.RouteTable privateRoutes,
-        Aws.Ec2.InternetGateway internetGateway, CustomResourceOptions? options)
+        Resource[] wayOut, CustomResourceOptions? options)
     {
-        // A new image is published every few weeks. Following it would replace the
-        // instance, and cut outbound access, on whichever deployment happened to come
-        // next, so the newest image is only what a new instance starts from.
-        var instanceOptions = DependsOn(options, internetGateway);
+        // The instance installs what it needs from the internet the first time it
+        // starts, so its own way out has to be complete before it exists. A new image is
+        // published every few weeks. Following it would replace the instance, and cut
+        // outbound access, on whichever deployment happened to come next, so the newest
+        // image is only what a new instance starts from.
+        var instanceOptions = DependsOn(options, wayOut);
         if (args.NatImageId == null)
             instanceOptions.IgnoreChanges.Add("ami");
 
@@ -195,7 +198,10 @@ public static class Network
             UserData = """
                 #!/bin/bash
                 set -euo pipefail
-                dnf install -y iptables-services
+                for attempt in 1 2 3 4 5 6; do
+                    dnf install -y iptables-services && break
+                    sleep 10
+                done
                 echo "net.ipv4.ip_forward = 1" > /etc/sysctl.d/90-nat.conf
                 sysctl --system
                 interface=$(ip route show default | awk '{print $5; exit}')
@@ -234,9 +240,9 @@ public static class Network
     private static InputMap<string> Name(NetworkArgs args, string suffix) =>
         new() { ["Name"] = $"{args.Prefix}-{suffix}" };
 
-    private static CustomResourceOptions DependsOn(CustomResourceOptions? options, Resource resource) => new()
+    private static CustomResourceOptions DependsOn(CustomResourceOptions? options, Resource[] resources) => new()
     {
         Provider = options?.Provider,
-        DependsOn = resource,
+        DependsOn = resources,
     };
 }

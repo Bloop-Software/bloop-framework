@@ -21,6 +21,9 @@ public abstract class LambdaHost
 {
     private static readonly TimeSpan DeadlineMargin = TimeSpan.FromSeconds(1);
 
+    // What is kept back from telemetry at the end of an invocation, to return the answer in.
+    private static readonly TimeSpan FlushMargin = TimeSpan.FromMilliseconds(200);
+
     // Keyed by handler type, as Lambda may construct the handler more than once. A failed
     // build is not cached, so a transient start-up failure does not poison the instance.
     private static readonly ConcurrentDictionary<Type, Lazy<ServiceProvider>> OwnedProviders = new();
@@ -102,7 +105,7 @@ public abstract class LambdaHost
         finally
         {
             if (OwnsServices && OwnedProviders.TryGetValue(GetType(), out var provider) && provider.IsValueCreated)
-                provider.Value.GetService<LambdaTelemetry>()?.Flush();
+                provider.Value.GetService<LambdaTelemetry>()?.Flush(context.RemainingTime - FlushMargin);
         }
     }
 

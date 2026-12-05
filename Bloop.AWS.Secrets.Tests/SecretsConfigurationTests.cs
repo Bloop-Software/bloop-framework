@@ -102,6 +102,33 @@ public class SecretsConfigurationTests
     }
 
     [Fact]
+    public void NullInASecret_LeavesTheSettingAsItWas()
+    {
+        var reader = new FakeReader(new() { ["app"] = """{"Core:Auth:Jwt:Issuer":null,"Core":{"Email":{"Provider":null}}}""" });
+
+        var configuration = Build(
+            reader,
+            ("Bloop:Secrets:0:Id", "app"),
+            ("Core:Auth:Jwt:Issuer", "from-environment"));
+
+        Assert.Equal("from-environment", configuration["Core:Auth:Jwt:Issuer"]);
+        Assert.Null(configuration["Core:Email:Provider"]);
+    }
+
+    [Fact]
+    public void ListInASecret_BecomesOneSettingPerItem()
+    {
+        var reader = new FakeReader(new() { ["app"] = """{"Core:Auth:AllowedOrigins":["https://a.example",{"Name":"b"},true]}""" });
+
+        var configuration = Build(reader, ("Bloop:Secrets:0:Id", "app"));
+
+        Assert.Equal("https://a.example", configuration["Core:Auth:AllowedOrigins:0"]);
+        Assert.Equal("b", configuration["Core:Auth:AllowedOrigins:1:Name"]);
+        Assert.Equal("true", configuration["Core:Auth:AllowedOrigins:2"]);
+        Assert.Null(configuration["Core:Auth:AllowedOrigins"]);
+    }
+
+    [Fact]
     public void Secret_OverridesTheSameSettingFromAnEarlierSource()
     {
         var reader = new FakeReader(new() { ["app"] = """{"Core:Auth:Jwt:Issuer":"from-secret"}""" });

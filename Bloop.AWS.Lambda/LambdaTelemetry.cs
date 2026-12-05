@@ -10,6 +10,7 @@ using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Serilog;
 using Serilog.Events;
+using System.Diagnostics;
 
 namespace Bloop.AWS.Lambda;
 
@@ -19,27 +20,54 @@ namespace Bloop.AWS.Lambda;
 // stays a record of what went wrong when the export itself could not run.
 public sealed class LambdaTelemetry(IServiceProvider services)
 {
-    private const int FlushTimeoutMilliseconds = 2000;
+    private static readonly TimeSpan FlushBudget = TimeSpan.FromSeconds(2);
 
-    private TracerProvider? _tracerProvider;
-    private MeterProvider? _meterProvider;
-    private LoggerProvider? _loggerProvider;
+    private IReadOnlyList<Func<int, bool>> _flushes = [];
+    private long _pausedUntil;
+
+    // How long flushing is left alone after one that did not finish in time. The caller
+    // waits for every flush, so an endpoint that has stopped answering would otherwise
+    // add the whole budget to every request.
+    internal TimeSpan PauseAfterTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     // The providers only begin collecting once they have been resolved.
     public void Start()
     {
-        _tracerProvider = services.GetService<TracerProvider>();
-        _meterProvider = services.GetService<MeterProvider>();
-        _loggerProvider = services.GetService<LoggerProvider>();
+        var tracerProvider = services.GetService<TracerProvider>();
+        var meterProvider = services.GetService<MeterProvider>();
+        var loggerProvider = services.GetService<LoggerProvider>();
+
+        Start(
+            tracerProvider == null ? null : tracerProvider.ForceFlush,
+            meterProvider == null ? null : meterProvider.ForceFlush,
+            loggerProvider == null ? null : loggerProvider.ForceFlush);
     }
 
+    internal void Start(params Func<int, bool>?[] flushes) => _flushes = [.. flushes.OfType<Func<int, bool>>()];
+
     // Lambda freezes the process as soon as a response is returned, so anything still
-    // buffered at that point would be lost.
-    public void Flush()
+    // buffered at that point would be lost. The budget is for all of it together, and
+    // never more than the invocation has left.
+    public void Flush(TimeSpan available)
     {
-        _tracerProvider?.ForceFlush(FlushTimeoutMilliseconds);
-        _meterProvider?.ForceFlush(FlushTimeoutMilliseconds);
-        _loggerProvider?.ForceFlush(FlushTimeoutMilliseconds);
+        if (_flushes.Count == 0 || Stopwatch.GetTimestamp() < Volatile.Read(ref _pausedUntil))
+            return;
+
+        var budget = available < FlushBudget ? available : FlushBudget;
+        var started = Stopwatch.GetTimestamp();
+
+        foreach (var flush in _flushes)
+        {
+            var left = (int)(budget - Stopwatch.GetElapsedTime(started)).TotalMilliseconds;
+
+            if (left <= 0 || !flush(left))
+            {
+                Volatile.Write(
+                    ref _pausedUntil,
+                    Stopwatch.GetTimestamp() + (long)(PauseAfterTimeout.TotalSeconds * Stopwatch.Frequency));
+                return;
+            }
+        }
     }
 }
 

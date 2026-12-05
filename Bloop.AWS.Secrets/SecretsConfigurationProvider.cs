@@ -76,18 +76,34 @@ public sealed class SecretsConfigurationProvider(IReadOnlyList<SecretReference> 
 
     private static void Flatten(Dictionary<string, string?> data, string? path, JsonElement element)
     {
-        if (element.ValueKind != JsonValueKind.Object)
+        switch (element.ValueKind)
         {
-            if (path != null)
-                data[path] = element.ValueKind == JsonValueKind.String ? element.GetString() : element.GetRawText();
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    var name = property.Name.Replace("__", ConfigurationPath.KeyDelimiter);
+                    Flatten(data, string.IsNullOrEmpty(path) ? name : ConfigurationPath.Combine(path, name), property.Value);
+                }
 
-            return;
-        }
+                break;
 
-        foreach (var property in element.EnumerateObject())
-        {
-            var name = property.Name.Replace("__", ConfigurationPath.KeyDelimiter);
-            Flatten(data, string.IsNullOrEmpty(path) ? name : ConfigurationPath.Combine(path, name), property.Value);
+            case JsonValueKind.Array when path != null:
+                var index = 0;
+                foreach (var item in element.EnumerateArray())
+                    Flatten(data, ConfigurationPath.Combine(path, (index++).ToString()), item);
+
+                break;
+
+            // A null says nothing, and must not replace a value set elsewhere with the
+            // word "null".
+            case JsonValueKind.Null:
+                break;
+
+            default:
+                if (path != null)
+                    data[path] = element.ValueKind == JsonValueKind.String ? element.GetString() : element.GetRawText();
+
+                break;
         }
     }
 }
