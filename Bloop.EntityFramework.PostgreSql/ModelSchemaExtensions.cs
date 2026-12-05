@@ -160,6 +160,15 @@ public static class ModelSchemaExtensions
                 context, [new DropColumnOperation { Schema = schema, Table = table, Name = columnName }], cancellationToken);
         }
 
+        // Removes a table the model no longer maps, with whatever still refers to it.
+        public async Task DropTableIfExistsAsync(string schema, string table, CancellationToken cancellationToken = default)
+        {
+            if (!await context.TableExistsAsync(schema, table, cancellationToken))
+                return;
+
+            await ExecuteAsync(context, [new DropTableOperation { Schema = schema, Name = table }], cancellationToken);
+        }
+
         public async Task<bool> TableExistsAsync(string schema, string table, CancellationToken cancellationToken = default)
         {
             await using var catalog = await PgCatalog.ForAsync(context, cancellationToken);

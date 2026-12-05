@@ -163,6 +163,23 @@ public class MigrationTests : PostgresTestBase
     }
 
     [Fact]
+    public async Task DropTableIfExists_RemovesATableTheModelNoLongerMaps_AndIsRepeatable()
+    {
+        await using (var setup = new NpgsqlConnection(Database.ConnectionString))
+        {
+            await setup.OpenAsync();
+            await using var command = new NpgsqlCommand("CREATE SCHEMA shop; CREATE TABLE shop.retired (id int)", setup);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using var context = Context();
+        await context.DropTableIfExistsAsync("shop", "retired");
+        await context.DropTableIfExistsAsync("shop", "retired");
+
+        Assert.False(await context.TableExistsAsync("shop", "retired"));
+    }
+
+    [Fact]
     public async Task EnsureOperations_RejectTablesOwnedElsewhereAndUnknownMembers()
     {
         await using var context = Context();
