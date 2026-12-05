@@ -1,0 +1,22 @@
+<Solution>
+  <Folder Name="/Bloop/">
+    <Project Path="Bloop.AWS.Lambda.LocalHost/Bloop.AWS.Lambda.LocalHost.csproj" />
+    <Project Path="Bloop.AWS.Lambda.Tests/Bloop.AWS.Lambda.Tests.csproj" />
+    <Project Path="Bloop.AWS.Lambda/Bloop.AWS.Lambda.csproj" />
+    <Project Path="Bloop.EntityFramework.PostgreSql.Tests/Bloop.EntityFramework.PostgreSql.Tests.csproj" />
+    <Project Path="Bloop.EntityFramework.PostgreSql/Bloop.EntityFramework.PostgreSql.csproj" />
+    <Project Path="Bloop.EntityFramework.Tests/Bloop.EntityFramework.Tests.csproj" />
+    <Project Path="Bloop.EntityFramework/Bloop.EntityFramework.csproj" />
+    <Project Path="Bloop.IntegrationTests/Bloop.IntegrationTests.csproj" />
+    <Project Path="Bloop.OAuth.Tests/Bloop.OAuth.Tests.csproj" />
+    <Project Path="Bloop.OAuth/Bloop.OAuth.csproj" />
+    <Project Path="Bloop.Tests/Bloop.Tests.csproj" />
+    <Project Path="Bloop.WebApi/Bloop.WebApi.csproj" />
+    <Project Path="Bloop/Bloop.csproj" />
+  </Folder>
+  <Folder Name="/Bloop/Client/">
+    <Project Path="client/Bloop.Client.Desktop/Bloop.Client.Desktop.csproj" />
+    <Project Path="client/Bloop.Client.Tests/Bloop.Client.Tests.csproj" />
+    <Project Path="client/Bloop.Client/Bloop.Client.csproj" />
+  </Folder>
+</Solution>
