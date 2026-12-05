@@ -43,11 +43,11 @@ public class LambdaTelemetryTests
     {
         var telemetry = Telemetry(Plenty, eachTakes: TimeSpan.FromMilliseconds(150), ("traces", true), ("metrics", true), ("logs", true));
 
-        telemetry.Flush(TimeSpan.FromMilliseconds(1000));
+        telemetry.Flush(Plenty);
 
         Assert.Equal(["traces", "metrics", "logs"], _flushed.Select(f => f.Name));
-        Assert.InRange(_flushed[1].Timeout, 1, 850);
-        Assert.InRange(_flushed[2].Timeout, 1, 700);
+        Assert.InRange(_flushed[1].Timeout, 1, 1850);
+        Assert.InRange(_flushed[2].Timeout, 1, 1700);
     }
 
     [Fact]
