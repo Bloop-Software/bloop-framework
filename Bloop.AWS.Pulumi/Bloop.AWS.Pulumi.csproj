@@ -10,6 +10,7 @@
   <ItemGroup>
     <PackageReference Include="Pulumi" />
     <PackageReference Include="Pulumi.Aws" />
+    <PackageReference Include="Pulumi.Command" />
     <PackageReference Include="Pulumi.Random" />
   </ItemGroup>
 

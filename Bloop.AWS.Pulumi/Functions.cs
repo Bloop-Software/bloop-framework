@@ -1,6 +1,7 @@
 using Pulumi;
 using System.Text.Json;
 using Aws = Pulumi.Aws;
+using Command = Pulumi.Command;
 
 namespace Bloop.AWS.Deploy;
 
@@ -160,6 +161,9 @@ public static class Functions
             }, options)
             : null;
 
+        if (alias != null)
+            PruneEarlierVersions(definition.Name, function, alias);
+
         var deployed = new DeployedFunction(definition, function, alias);
 
         if (definition.Schedule != null && args.EnableSchedules)
@@ -167,6 +171,38 @@ public static class Functions
 
         return deployed;
     }
+
+    // Outside Java, every published SnapStart version is charged for its snapshot until it
+    // is deleted, and Lambda never retires one by itself. Once the alias has moved, the
+    // versions no alias points at are deleted. This runs the AWS CLI with the credentials
+    // of the deployment itself, not those of a provider passed in options; the function's
+    // ARN keeps it from acting on any other account.
+    public const string PruneVersionsScript = """
+        set -euo pipefail
+        export AWS_PAGER=""
+        live=" $KEEP $(aws lambda list-aliases --region "$REGION" --function-name "$FUNCTION" --query 'Aliases[].FunctionVersion' --output text | tr -s '\t\n' '  ') "
+        versions=$(aws lambda list-versions-by-function --region "$REGION" --function-name "$FUNCTION" --query 'Versions[].Version' --output text)
+        for version in $versions; do
+            case "$version" in '$LATEST') continue ;; esac
+            case "$live" in *" $version "*) continue ;; esac
+            aws lambda delete-function --region "$REGION" --function-name "$FUNCTION" --qualifier "$version"
+            echo "Deleted version $version"
+        done
+        """;
+
+    private static void PruneEarlierVersions(string name, Aws.Lambda.Function function, Aws.Lambda.Alias alias) =>
+        new Command.Local.Command($"{name}-prune-versions", new Command.Local.CommandArgs
+        {
+            Interpreter = { "/bin/bash", "-c" },
+            Create = PruneVersionsScript,
+            Environment =
+            {
+                ["FUNCTION"] = function.Arn,
+                ["REGION"] = function.Arn.Apply(arn => arn.Split(':')[3]),
+                ["KEEP"] = alias.FunctionVersion,
+            },
+            Triggers = { (Input<object>)alias.FunctionVersion.Apply(version => (object)version) },
+        });
 
     // The caller's options plus further resources that must exist first.
     private static CustomResourceOptions After(CustomResourceOptions? options, params Resource[] resources)
