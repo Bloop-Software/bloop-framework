@@ -83,7 +83,7 @@ public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint)
             return await response.Content.ReadFromJsonAsync(responseType, cancellationToken)
                 ?? throw new ApiException(response.StatusCode, "The server returned an empty response");
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
         {
             // Typically a proxy or captive portal answering in place of the server, at
             // times in a character set this device cannot read.
@@ -136,7 +136,8 @@ public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint)
                     : fallback;
         }
         catch (Exception ex) when (
-            ex is JsonException or InvalidOperationException or HttpRequestException or OperationCanceledException)
+            ex is JsonException or InvalidOperationException or NotSupportedException or HttpRequestException
+                or OperationCanceledException)
         {
             return fallback;
         }

@@ -60,7 +60,11 @@ public sealed class LambdaTelemetry(IServiceProvider services)
         {
             var left = (int)(budget - Stopwatch.GetElapsedTime(started)).TotalMilliseconds;
 
-            if (left <= 0 || !flush(left))
+            // Out of time is the invocation's doing, and says nothing about the endpoint.
+            if (left <= 0)
+                return;
+
+            if (!flush(left))
             {
                 Volatile.Write(
                     ref _pausedUntil,
