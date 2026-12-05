@@ -70,6 +70,14 @@ public class PublicInternetHttpHandlerTests
         Assert.False(handler.AllowAutoRedirect);
         Assert.False(handler.UseProxy);
     }
+
+    [Fact]
+    public void Handler_KeepsNoCookies_SoOneCallersCannotReachAnother()
+    {
+        using var handler = PublicInternetHttpHandler.Create();
+
+        Assert.False(handler.UseCookies);
+    }
 }
 
 public class SensitiveRequestTests

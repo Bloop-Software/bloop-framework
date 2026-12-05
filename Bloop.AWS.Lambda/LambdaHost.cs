@@ -1,4 +1,6 @@
 using Amazon.Lambda.Core;
+using Bloop.AWS.Secrets;
+using Bloop.Hosting;
 using Bloop.WebApi;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,11 +21,30 @@ public abstract class LambdaHost
 {
     private static readonly TimeSpan DeadlineMargin = TimeSpan.FromSeconds(1);
 
+    // What is kept back from telemetry at the end of an invocation, to return the answer in.
+    private static readonly TimeSpan FlushMargin = TimeSpan.FromMilliseconds(200);
+
     // Keyed by handler type, as Lambda may construct the handler more than once. A failed
     // build is not cached, so a transient start-up failure does not poison the instance.
     private static readonly ConcurrentDictionary<Type, Lazy<ServiceProvider>> OwnedProviders = new();
 
+    private static readonly ConcurrentDictionary<Type, bool> SnapshotHooked = new();
+
+    private static readonly ConcurrentDictionary<Type, long> StaleDiscards = new();
+
     private IServiceProvider? _hostServices;
+
+    protected LambdaHost()
+    {
+        // SnapStart only honours hooks registered while Lambda constructs the handler.
+        // Outside Lambda nothing ever takes a snapshot, so they would only pile up.
+        if (Environment.GetEnvironmentVariable("AWS_LAMBDA_FUNCTION_NAME") != null
+            && SnapshotHooked.TryAdd(GetType(), true))
+        {
+            SnapshotRestore.RegisterBeforeSnapshot(() => WarmUpForSnapshotAsync(CancellationToken.None));
+            SnapshotRestore.RegisterAfterRestore(DiscardOwnedServicesAsync);
+        }
+    }
 
     public virtual void ConfigureServices(IServiceCollection services, IConfiguration configuration) { }
 
@@ -36,6 +57,15 @@ public abstract class LambdaHost
             _ => new Lazy<ServiceProvider>(BuildOwnedProvider, LazyThreadSafetyMode.PublicationOnly)).Value;
 
     private bool OwnsServices => _hostServices == null;
+
+    // How soon after dropping its services over stale settings a function may do so
+    // again. A setting that is simply wrong then costs a rebuild now and again instead
+    // of one per invocation.
+    internal static TimeSpan StaleDiscardInterval { get; set; } = TimeSpan.FromSeconds(10);
+
+    // A failure this kind of handler turns into an answer for its caller. It describes
+    // the caller's mistake, not a fault here, so it is not logged as one.
+    protected virtual bool IsAnswerForTheCaller(Exception exception) => false;
 
     // Runs one invocation in its own scope. Failures are logged here with the full
     // exception and rethrown for the handler kind to translate.
@@ -59,25 +89,68 @@ public abstract class LambdaHost
 
             return await invocation(scope.ServiceProvider, deadline.Token);
         }
-        catch (Exception ex) when (ex is not WebApiException)
+        catch (Exception ex) when (!IsAnswerForTheCaller(ex))
         {
             if (logger != null)
                 logger.LogError(ex, "Invocation {RequestId} of {Handler} failed", context.AwsRequestId, GetType().Name);
             else
                 context.Logger.LogError($"Invocation {context.AwsRequestId} of {GetType().Name} failed: {ex}");
 
+            if (await DiscardStaleServicesAsync(ex))
+                context.Logger.LogWarning(
+                    $"{GetType().Name} was refused with the settings it started with and will read them again");
+
             throw;
         }
         finally
         {
             if (OwnsServices && OwnedProviders.TryGetValue(GetType(), out var provider) && provider.IsValueCreated)
-                provider.Value.GetService<LambdaTelemetry>()?.Flush();
+                provider.Value.GetService<LambdaTelemetry>()?.Flush(context.RemainingTime - FlushMargin);
         }
+    }
+
+    internal async ValueTask WarmUpForSnapshotAsync(CancellationToken cancellationToken)
+    {
+        await using var scope = RootServices.CreateAsyncScope();
+
+        foreach (var warmUp in scope.ServiceProvider.GetServices<ISnapshotWarmUp>())
+            await warmUp.WarmUpAsync(cancellationToken);
+    }
+
+    // A process resumed from a snapshot still holds what the snapshot read: secrets that
+    // may have rotated since, and connections that no longer exist. Dropping the
+    // container makes the first invocation build a new one from current settings, which
+    // is quick because the code is already loaded and compiled.
+    internal async ValueTask DiscardOwnedServicesAsync()
+    {
+        if (OwnedProviders.TryRemove(GetType(), out var provider) && provider.IsValueCreated)
+            await provider.Value.DisposeAsync();
+    }
+
+    // A function keeps the settings it read when it started, and some of them change
+    // underneath it: a database password is rotated without anything being deployed.
+    // When a failure says so, the container is dropped and the next invocation builds
+    // one from current settings. The invocation that found out has still failed.
+    private async ValueTask<bool> DiscardStaleServicesAsync(Exception exception)
+    {
+        if (!OwnsServices || !OwnedProviders.TryGetValue(GetType(), out var provider) || !provider.IsValueCreated)
+            return false;
+
+        if (!provider.Value.GetServices<IStaleSettingsDetector>().Any(d => d.IndicatesStaleSettings(exception)))
+            return false;
+
+        var now = Environment.TickCount64;
+        if (StaleDiscards.TryGetValue(GetType(), out var last) && now - last < StaleDiscardInterval.TotalMilliseconds)
+            return false;
+
+        StaleDiscards[GetType()] = now;
+        await DiscardOwnedServicesAsync();
+        return true;
     }
 
     private ServiceProvider BuildOwnedProvider()
     {
-        var configuration = new ConfigurationBuilder().AddEnvironmentVariables().Build();
+        var configuration = new ConfigurationBuilder().AddEnvironmentVariables().AddSecretsManager().Build();
 
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(configuration);

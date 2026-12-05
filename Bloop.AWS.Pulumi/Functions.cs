@@ -1,0 +1,267 @@
+using Pulumi;
+using System.Text.Json;
+using Aws = Pulumi.Aws;
+
+namespace Bloop.AWS.Deploy;
+
+// One function. Handler is "Assembly::Namespace.Type::Method". An API function lists the
+// route keys its handler answers; the handler's own router does the matching, so a route
+// missing here is simply unreachable. SnapStart is for functions that answer people: it
+// makes publishing slower and gains nothing for a job nobody waits on. ReadableSecretArns
+// are secrets this function alone may read, on top of those every function may.
+// ReservedConcurrency caps how many copies run at once, and with them the database
+// connections they hold. An account can only reserve what its concurrency quota leaves
+// above 100, which on a new account is nothing, so it is unset unless asked for.
+public sealed record FunctionDefinition(
+    string Name,
+    string Handler,
+    IReadOnlyList<string>? RouteKeys = null,
+    IReadOnlyDictionary<string, Input<string>>? Environment = null,
+    string? Schedule = null,
+    int TimeoutSeconds = 30,
+    bool SnapStart = true,
+    IReadOnlyList<Output<string>>? ReadableSecretArns = null,
+    int? ReservedConcurrency = null);
+
+// PermissionsBoundaryArn names a policy that caps what any function role can be granted,
+// whatever is attached to it later. With it, the role that deploys can be allowed to
+// create function roles without being able to grant itself anything through them.
+public sealed record FunctionsArgs(
+    string Prefix,
+    NetworkResult Network,
+    IReadOnlyDictionary<string, Input<string>> Environment,
+    IReadOnlyList<Output<string>> ReadableSecretArns,
+    string Architecture = "arm64",
+    int MemoryMb = 1024,
+    int LogRetentionDays = 3,
+    bool EnableSchedules = true,
+    string? PermissionsBoundaryArn = null);
+
+// InvokeArn is what a trigger calls: the alias for a SnapStart function, since only
+// published versions are restored from a snapshot, and the function itself otherwise.
+public sealed record DeployedFunction(
+    FunctionDefinition Definition,
+    Aws.Lambda.Function Function,
+    Aws.Lambda.Alias? Alias)
+{
+    public Output<string> InvokeArn => Alias?.Arn ?? Function.Arn;
+    public Output<string>? Qualifier => Alias?.Name;
+}
+
+public sealed record FunctionPackage(Aws.S3.Bucket Bucket, Aws.S3.BucketObjectv2 Object);
+
+// Functions on the managed .NET runtime, all from one zip package, each with its own
+// role, inside the VPC.
+public static class Functions
+{
+    private const string Runtime = "dotnet10";
+    private const string AliasName = "live";
+
+    public static FunctionPackage Upload(string prefix, string packagePath, CustomResourceOptions? options = null)
+    {
+        var bucket = new Aws.S3.Bucket("artifacts", new Aws.S3.BucketArgs
+        {
+            BucketPrefix = $"{prefix}-artifacts-",
+            ForceDestroy = true,
+        }, options);
+
+        new Aws.S3.BucketPublicAccessBlock("artifacts-private", new Aws.S3.BucketPublicAccessBlockArgs
+        {
+            Bucket = bucket.Id,
+            BlockPublicAcls = true,
+            BlockPublicPolicy = true,
+            IgnorePublicAcls = true,
+            RestrictPublicBuckets = true,
+        }, options);
+
+        var versioning = new Aws.S3.BucketVersioning("artifacts-versioning", new Aws.S3.BucketVersioningArgs
+        {
+            Bucket = bucket.Id,
+            VersioningConfiguration = new Aws.S3.Inputs.BucketVersioningVersioningConfigurationArgs
+            {
+                Status = "Enabled",
+            },
+        }, options);
+
+        var package = new Aws.S3.BucketObjectv2("functions-package", new Aws.S3.BucketObjectv2Args
+        {
+            Bucket = bucket.Id,
+            Key = "functions.zip",
+            Source = new FileAsset(packagePath),
+        }, After(options, versioning));
+
+        return new FunctionPackage(bucket, package);
+    }
+
+    public static IReadOnlyList<DeployedFunction> Create(
+        FunctionsArgs args, FunctionPackage package, IReadOnlyList<FunctionDefinition> definitions,
+        CustomResourceOptions? options = null) =>
+        definitions.Select(definition => Create(args, package, definition, options)).ToList();
+
+    public static DeployedFunction Create(
+        FunctionsArgs args, FunctionPackage package, FunctionDefinition definition,
+        CustomResourceOptions? options = null)
+    {
+        var functionName = $"{args.Prefix}-{definition.Name}";
+        var (role, grants) = CreateRole(args, definition, options);
+
+        var logGroup = new Aws.CloudWatch.LogGroup($"{definition.Name}-logs", new Aws.CloudWatch.LogGroupArgs
+        {
+            Name = $"/aws/lambda/{functionName}",
+            RetentionInDays = args.LogRetentionDays,
+        }, options);
+
+        var environment = new InputMap<string>();
+        foreach (var (key, value) in args.Environment)
+            environment[key] = value;
+        foreach (var (key, value) in definition.Environment ?? new Dictionary<string, Input<string>>())
+            environment[key] = value;
+
+        var functionArgs = new Aws.Lambda.FunctionArgs
+        {
+            Name = functionName,
+            Runtime = Runtime,
+            Handler = definition.Handler,
+            Architectures = { args.Architecture },
+            S3Bucket = package.Bucket.Id,
+            S3Key = package.Object.Key,
+            S3ObjectVersion = package.Object.VersionId,
+            Role = role.Arn,
+            Timeout = definition.TimeoutSeconds,
+            MemorySize = args.MemoryMb,
+            Publish = definition.SnapStart,
+            VpcConfig = new Aws.Lambda.Inputs.FunctionVpcConfigArgs
+            {
+                SubnetIds = args.Network.PrivateSubnets.Select(subnet => subnet.Id).ToList(),
+                SecurityGroupIds = { args.Network.FunctionSecurityGroup.Id },
+            },
+            Environment = new Aws.Lambda.Inputs.FunctionEnvironmentArgs { Variables = environment },
+        };
+
+        if (definition.SnapStart)
+            functionArgs.SnapStart = new Aws.Lambda.Inputs.FunctionSnapStartArgs { ApplyOn = "PublishedVersions" };
+
+        if (definition.ReservedConcurrency is { } reserved)
+            functionArgs.ReservedConcurrentExecutions = reserved;
+
+        // Publishing a version starts the function once, and it reads its secrets from
+        // inside the VPC as it starts, so what its role is granted must be in place first.
+        var function = new Aws.Lambda.Function(
+            definition.Name,
+            functionArgs,
+            After(options, [role, .. grants, logGroup, args.Network.OutboundRoute]));
+
+        var alias = definition.SnapStart
+            ? new Aws.Lambda.Alias($"{definition.Name}-{AliasName}", new Aws.Lambda.AliasArgs
+            {
+                Name = AliasName,
+                FunctionName = function.Name,
+                FunctionVersion = function.Version,
+            }, options)
+            : null;
+
+        var deployed = new DeployedFunction(definition, function, alias);
+
+        if (definition.Schedule != null && args.EnableSchedules)
+            CreateSchedule(functionName, deployed, options);
+
+        return deployed;
+    }
+
+    // The caller's options plus further resources that must exist first.
+    private static CustomResourceOptions After(CustomResourceOptions? options, params Resource[] resources)
+    {
+        var merged = new CustomResourceOptions { Provider = options?.Provider };
+
+        if (options != null)
+            merged.DependsOn.AddRange(options.DependsOn);
+
+        foreach (var resource in resources)
+            merged.DependsOn.Add(resource);
+
+        return merged;
+    }
+
+    private static (Aws.Iam.Role Role, IReadOnlyList<Resource> Grants) CreateRole(
+        FunctionsArgs args, FunctionDefinition definition, CustomResourceOptions? options)
+    {
+        var roleArgs = new Aws.Iam.RoleArgs
+        {
+            Name = $"{args.Prefix}-{definition.Name}",
+            AssumeRolePolicy = """
+                {
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Action": "sts:AssumeRole",
+                        "Effect": "Allow",
+                        "Principal": { "Service": "lambda.amazonaws.com" }
+                    }]
+                }
+                """,
+        };
+
+        if (args.PermissionsBoundaryArn is { Length: > 0 } boundary)
+            roleArgs.PermissionsBoundary = boundary;
+
+        var role = new Aws.Iam.Role($"{definition.Name}-role", roleArgs, options);
+
+        var grants = new List<Resource>
+        {
+            new Aws.Iam.RolePolicyAttachment($"{definition.Name}-vpc-access", new Aws.Iam.RolePolicyAttachmentArgs
+            {
+                Role = role.Name,
+                PolicyArn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole",
+            }, options),
+        };
+
+        var readableSecrets = args.ReadableSecretArns.Concat(definition.ReadableSecretArns ?? []).ToList();
+
+        if (readableSecrets.Count > 0)
+        {
+            grants.Add(new Aws.Iam.RolePolicy($"{definition.Name}-secrets", new Aws.Iam.RolePolicyArgs
+            {
+                Role = role.Name,
+                Policy = Output.All(readableSecrets).Apply(arns => JsonSerializer.Serialize(new
+                {
+                    Version = "2012-10-17",
+                    Statement = new[]
+                    {
+                        new { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = arns },
+                    },
+                })),
+            }, options));
+        }
+
+        return (role, grants);
+    }
+
+    private static void CreateSchedule(string functionName, DeployedFunction deployed, CustomResourceOptions? options)
+    {
+        var name = deployed.Definition.Name;
+
+        var rule = new Aws.CloudWatch.EventRule($"{name}-schedule", new Aws.CloudWatch.EventRuleArgs
+        {
+            Name = functionName,
+            ScheduleExpression = deployed.Definition.Schedule!,
+        }, options);
+
+        new Aws.CloudWatch.EventTarget($"{name}-target", new Aws.CloudWatch.EventTargetArgs
+        {
+            Rule = rule.Name,
+            Arn = deployed.InvokeArn,
+        }, options);
+
+        var permission = new Aws.Lambda.PermissionArgs
+        {
+            Action = "lambda:InvokeFunction",
+            Function = deployed.Function.Name,
+            Principal = "events.amazonaws.com",
+            SourceArn = rule.Arn,
+        };
+
+        if (deployed.Qualifier != null)
+            permission.Qualifier = deployed.Qualifier;
+
+        new Aws.Lambda.Permission($"{name}-schedule-permission", permission, options);
+    }
+}

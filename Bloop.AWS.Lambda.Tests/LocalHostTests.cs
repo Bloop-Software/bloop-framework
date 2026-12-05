@@ -186,4 +186,25 @@ public class LocalHostTests : IAsyncLifetime
 
         Assert.True(Volatile.Read(ref ticks.Count) >= 2);
     }
+
+    [Fact]
+    public async Task ScheduledHandler_RunsOnceAsTheHostStarts_WithoutWaitingForItsInterval()
+    {
+        using var host = await new HostBuilder()
+            .ConfigureWebHost(web => web
+                .UseTestServer()
+                .ConfigureServices(services => services
+                    .AddRouting()
+                    .AddScheduledLambda(new TickHandler(), new ConfigurationBuilder().Build(), "daily", TimeSpan.FromHours(24)))
+                .Configure(_ => { }))
+            .StartAsync(TestContext.Current.CancellationToken);
+
+        var ticks = host.Services.GetRequiredService<Ticks>();
+
+        for (var attempt = 0; attempt < 100 && Volatile.Read(ref ticks.Count) < 1; attempt++)
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, Volatile.Read(ref ticks.Count));
+        await host.StopAsync(TestContext.Current.CancellationToken);
+    }
 }

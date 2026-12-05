@@ -4,4 +4,8 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Bloop\Bloop.csproj" />
+  </ItemGroup>
+
 </Project>
