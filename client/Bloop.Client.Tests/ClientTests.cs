@@ -90,6 +90,24 @@ public class ApiClientBaseTests
 
         Assert.Equal(HttpStatusCode.BadGateway, ex.StatusCode);
         Assert.Contains("502", ex.Message);
+        Assert.Equal(ApiErrorCodes.ServerError, ex.Code);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, """{"detail":"Already exists"}""", "Already exists", null)]
+    [InlineData(HttpStatusCode.Conflict, """{"code":"widget_exists"}""", "409", "widget_exists")]
+    [InlineData(HttpStatusCode.TooManyRequests, "[]", "429", ApiErrorCodes.TooManyRequests)]
+    [InlineData(HttpStatusCode.NotFound, "{}", "404", ApiErrorCodes.NotFound)]
+    public async Task ErrorResponse_IncompleteError_KeepsWhatTheServerSaid_AndFillsInTheRest(
+        HttpStatusCode status, string body, string expectedDetail, string? expectedCode)
+    {
+        var handler = new RecordingHandler(_ => Json(status, body));
+        var api = new WidgetApi(new HttpClient(handler), new ApiEndpoint { BaseAddress = new Uri("https://host.example/") });
+
+        var ex = await Assert.ThrowsAsync<ApiException>(() => api.DeleteAsync());
+
+        Assert.Contains(expectedDetail, ex.Message);
+        Assert.Equal(expectedCode, ex.Code);
     }
 
     [Fact]
@@ -125,6 +143,7 @@ public class ApiClientBaseTests
         var ex = await Assert.ThrowsAsync<ApiException>(() => api.GetWidgetAsync());
 
         Assert.Contains("could not be read", ex.Message);
+        Assert.Equal(ApiErrorCodes.InvalidResponse, ex.Code);
     }
 
     // An unknown name and a known one the runtime has switched off fail differently.
@@ -187,7 +206,9 @@ public class LoopbackAuthBrowserTests
         Assert.Equal("abc 123", result["code"]);
         Assert.Equal("xyz", result["STATE"]);
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
-        Assert.DoesNotContain("signed in", await page.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+        var html = await page.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains(WebUtility.HtmlEncode(ClientStrings.BrowserReturnToApp), html);
+        Assert.DoesNotContain("signed in", html, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

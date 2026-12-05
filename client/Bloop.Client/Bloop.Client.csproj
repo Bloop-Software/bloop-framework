@@ -2,6 +2,20 @@
 
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
+    <NeutralLanguage>en</NeutralLanguage>
   </PropertyGroup>
+
+  <!-- Strings for the user. ClientStrings is generated from the neutral (English) file at
+       build time; a language is added by placing ClientStrings.<culture>.resx beside it. -->
+  <ItemGroup>
+    <EmbeddedResource Update="Resources\ClientStrings.resx">
+      <StronglyTypedFileName>$(IntermediateOutputPath)ClientStrings.Designer.cs</StronglyTypedFileName>
+      <StronglyTypedLanguage>CSharp</StronglyTypedLanguage>
+      <StronglyTypedNamespace>Bloop.Client</StronglyTypedNamespace>
+      <StronglyTypedClassName>ClientStrings</StronglyTypedClassName>
+      <StronglyTypedManifestPrefix>Bloop.Client.Resources</StronglyTypedManifestPrefix>
+      <PublicClass>true</PublicClass>
+    </EmbeddedResource>
+  </ItemGroup>
 
 </Project>

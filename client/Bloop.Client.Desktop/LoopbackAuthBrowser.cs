@@ -55,12 +55,9 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
     private sealed class Session(
         HttpListener listener, string redirectUri, Action<Uri> openBrowser, TimeSpan timeout) : IAuthBrowserSession
     {
-        private const string PageStart =
-            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Sign-in</title>" +
+        private const string PageStyle =
             "<style>body{font-family:system-ui,sans-serif;margin:15vh auto;max-width:28rem;text-align:center;color:#222}" +
-            "@media(prefers-color-scheme:dark){body{background:#1c1c1e;color:#eee}}</style></head><body><h2>";
-
-        private const string PageEnd = "</h2><p>You can close this window.</p></body></html>";
+            "@media(prefers-color-scheme:dark){body{background:#1c1c1e;color:#eee}}</style>";
 
         public string RedirectUri => redirectUri;
 
@@ -116,7 +113,7 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
                     return;
                 }
 
-                var body = Encoding.UTF8.GetBytes(PageStart + "Return to the app to continue" + PageEnd);
+                var body = Encoding.UTF8.GetBytes(AnswerPage());
                 context.Response.ContentType = "text/html; charset=utf-8";
                 context.Response.ContentLength64 = body.Length;
                 await context.Response.OutputStream.WriteAsync(body);
@@ -126,6 +123,11 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
             {
             }
         }
+
+        private static string AnswerPage() =>
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + WebUtility.HtmlEncode(ClientStrings.BrowserPageTitle) +
+            "</title>" + PageStyle + "</head><body><h2>" + WebUtility.HtmlEncode(ClientStrings.BrowserReturnToApp) +
+            "</h2><p>" + WebUtility.HtmlEncode(ClientStrings.BrowserCloseWindow) + "</p></body></html>";
 
         public ValueTask DisposeAsync()
         {

@@ -23,7 +23,9 @@ public sealed class ApiEndpoint
 }
 
 // The server answered, but not with success. Code is the server's stable name for the
-// error, which clients turn into text; the message is the server's English detail.
+// error, which clients turn into text (see ErrorText); the message is the server's
+// English detail. An answer that carries no error of the server's own, such as a proxy's
+// error page, gets the generic code for its status.
 public class ApiException(HttpStatusCode statusCode, string detail, string? code = null) : Exception(detail)
 {
     public HttpStatusCode StatusCode { get; } = statusCode;
@@ -31,7 +33,7 @@ public class ApiException(HttpStatusCode statusCode, string detail, string? code
     public string? Code { get; } = code;
 }
 
-// Typed JSON client for APIs that report errors as { "detail": "..." }. Callers pass
+// Typed JSON client for APIs that report errors as { "detail": "...", "code": "..." }. Callers pass
 // source-generated type metadata so the client stays usable under trimming and AOT.
 //
 // Every failure surfaces as one of two exceptions: ApiException when the server
@@ -84,13 +86,15 @@ public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint)
         try
         {
             return await response.Content.ReadFromJsonAsync(responseType, cancellationToken)
-                ?? throw new ApiException(response.StatusCode, "The server returned an empty response");
+                ?? throw new ApiException(
+                    response.StatusCode, "The server returned an empty response", ApiErrorCodes.InvalidResponse);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
         {
             // Typically a proxy or captive portal answering in place of the server, at
             // times in a character set this device cannot read.
-            throw new ApiException(response.StatusCode, "The server returned a response that could not be read");
+            throw new ApiException(
+                response.StatusCode, "The server returned a response that could not be read", ApiErrorCodes.InvalidResponse);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -127,7 +131,8 @@ public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint)
     private static async Task<(string Detail, string? Code)> ReadErrorAsync(
         HttpResponseMessage response, CancellationToken cancellationToken)
     {
-        var fallback = $"The server returned {(int)response.StatusCode}";
+        (string Detail, string Code) fallback =
+            ($"The server returned {(int)response.StatusCode}", ApiErrorCodes.For(response.StatusCode));
 
         try
         {
@@ -135,15 +140,18 @@ public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint)
             using var document = JsonDocument.Parse(body);
 
             if (document.RootElement.ValueKind != JsonValueKind.Object)
-                return (fallback, null);
+                return fallback;
 
-            return (String(document.RootElement, "detail") ?? fallback, String(document.RootElement, "code"));
+            var detail = String(document.RootElement, "detail");
+            var code = String(document.RootElement, "code");
+
+            return detail == null ? (fallback.Detail, code ?? fallback.Code) : (detail, code);
         }
         catch (Exception ex) when (
             ex is JsonException or InvalidOperationException or NotSupportedException or HttpRequestException
                 or OperationCanceledException)
         {
-            return (fallback, null);
+            return fallback;
         }
     }
 

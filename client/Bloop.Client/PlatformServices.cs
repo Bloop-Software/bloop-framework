@@ -10,6 +10,19 @@ public interface ISecureStore
     Task RemoveAsync(string key);
 }
 
+// Small settings that belong to the device rather than to an account, such as the chosen
+// theme. Values are kept in plain text, so never secrets. Access is synchronous because
+// some preferences are needed before the first window is shown. A value that cannot be
+// read counts as not set; a change that cannot be kept throws.
+public interface IDevicePreferences
+{
+    string? Get(string key);
+
+    void Set(string key, string value);
+
+    void Remove(string key);
+}
+
 // Runs a sign-in or consent flow in the user's own browser and hands back the result.
 // The redirect address has to exist before the flow starts, because the server needs
 // it to build the provider's authorization address.
@@ -69,4 +82,15 @@ public sealed class InMemorySecureStore : ISecureStore
         _values.Remove(key);
         return Task.CompletedTask;
     }
+}
+
+public sealed class InMemoryDevicePreferences : IDevicePreferences
+{
+    private readonly Dictionary<string, string> _values = [];
+
+    public string? Get(string key) => _values.GetValueOrDefault(key);
+
+    public void Set(string key, string value) => _values[key] = value;
+
+    public void Remove(string key) => _values.Remove(key);
 }
