@@ -58,6 +58,34 @@ public class QueryBinderTests
         Assert.Equal(new DateTime(2026, 11, 14, 8, 30, 0, DateTimeKind.Utc), filter.From);
     }
 
+    private sealed record Window(DateTimeOffset From, DateTimeOffset? Until = null);
+
+    [Fact]
+    public void Bind_DateTimeOffsetWithoutAnOffset_IsReadAsUtc_WhateverTheMachinesTimeZone()
+    {
+        var window = QueryBinder.Bind<Window>(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["from"] = "2026-07-01T00:00",
+            ["until"] = "2026-07-01T10:30:00+02:00",
+        });
+
+        Assert.Equal(new DateTimeOffset(2026, 7, 1, 0, 0, 0, TimeSpan.Zero), window.From);
+        Assert.Equal(TimeSpan.Zero, window.From.Offset);
+        Assert.Equal(new DateTimeOffset(2026, 7, 1, 8, 30, 0, TimeSpan.Zero), window.Until);
+    }
+
+    [Fact]
+    public void Bind_ListGivenAsSeparateItems_KeepsCommasInsideAnItem()
+    {
+        var filter = QueryBinder.Bind<Tagged>(
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["tags"] = "a,b,c" },
+            new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase) { ["tags"] = ["a,b", " c "] });
+
+        Assert.Equal(["a,b", "c"], filter.Tags);
+    }
+
+    private sealed record Tagged(string[] Tags);
+
     [Fact]
     public void Bind_OptionalValuesMissing_UsesNullsAndDefaults()
     {

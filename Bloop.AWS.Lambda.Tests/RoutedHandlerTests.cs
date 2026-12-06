@@ -15,7 +15,7 @@ public class RoutedHandlerTests
 {
     private sealed record CreateItem(string Name, int Quantity);
 
-    private sealed record ItemQuery(int Page = 1, string? Tag = null);
+    private sealed record ItemQuery(int Page = 1, string? Tag = null, string[]? Labels = null);
 
     private sealed class Marker(string value)
     {
@@ -32,7 +32,7 @@ public class RoutedHandlerTests
             routes.Get("/items", request =>
             {
                 var query = request.BindQuery<ItemQuery>();
-                return Task.FromResult(ApiResult.Ok(new { query.Page, query.Tag }));
+                return Task.FromResult(ApiResult.Ok(new { query.Page, query.Tag, query.Labels }));
             });
 
             routes.Get("/items/{id}", request =>
@@ -143,6 +143,27 @@ public class RoutedHandlerTests
 
         Assert.Equal(4, Json(response).GetProperty("page").GetInt32());
         Assert.Equal("a b c", Json(response).GetProperty("tag").GetString());
+    }
+
+    [Fact]
+    public async Task Handle_EncodedCommaInAListValue_DoesNotSplitIt()
+    {
+        var request = Event("GET", "/items", query: new() { ["labels"] = "a,b,c,d" });
+        request.RawQueryString = "labels=a%2Cb&labels=c,d";
+
+        var response = await Send(new ItemsHandler(), request);
+
+        Assert.Equal(
+            ["a,b", "c", "d"],
+            Json(response).GetProperty("labels").EnumerateArray().Select(label => label.GetString()));
+    }
+
+    [Fact]
+    public async Task Handle_ListWithOnlyDecodedParameters_IsSplitOnCommas()
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/items", query: new() { ["labels"] = "a,b" }));
+
+        Assert.Equal(["a", "b"], Json(response).GetProperty("labels").EnumerateArray().Select(label => label.GetString()));
     }
 
     [Fact]
