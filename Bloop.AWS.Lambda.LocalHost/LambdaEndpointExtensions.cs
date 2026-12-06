@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using System.Net;
 using System.Text;
 
 namespace Bloop.AWS.Lambda.LocalHost;
@@ -18,6 +19,10 @@ namespace Bloop.AWS.Lambda.LocalHost;
 public static class LambdaHostingExtensions
 {
     private static readonly string[] TextContentTypes = ["text/", "application/json", "application/xml", "application/x-www-form-urlencoded"];
+
+    // Lambda refuses a synchronous invocation whose request is larger than this, so the
+    // host refuses it too rather than accept locally what would fail in AWS.
+    public const long MaxRequestBodySize = 6 * 1024 * 1024;
 
     extension(IServiceCollection services)
     {
@@ -54,11 +59,25 @@ public static class LambdaHostingExtensions
 
     private static async Task InvokeAsync(HttpContext httpContext, string functionName, RoutedHandler handler)
     {
+        var bodyLimit = httpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (bodyLimit is { IsReadOnly: false })
+            bodyLimit.MaxRequestBodySize = MaxRequestBodySize;
+
+        GatewayEvent request;
+        try
+        {
+            request = await ToGatewayEventAsync(httpContext);
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            await WriteAsync(httpContext, GatewayResponses.Error(HttpStatusCode.RequestEntityTooLarge, "The request body is too large"));
+            return;
+        }
+
         var logger = httpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(functionName);
         var lambdaContext = new LocalLambdaContext(functionName, httpContext.TraceIdentifier, logger);
 
-        var response = await handler.HandleAsync(
-            await ToGatewayEventAsync(httpContext), lambdaContext, httpContext.RequestAborted);
+        var response = await handler.HandleAsync(request, lambdaContext, httpContext.RequestAborted);
 
         await WriteAsync(httpContext, response);
     }

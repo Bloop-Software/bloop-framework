@@ -78,7 +78,7 @@ public class LocalHostTests : IAsyncLifetime
         var configuration = new ConfigurationBuilder().Build();
 
         // Kestrel rather than the test server, as self-hosted deployments run on it and the
-        // test server does not report the request target as sent.
+        // test server reports neither the request target as sent nor a body size limit.
         _host = await new HostBuilder()
             .ConfigureWebHost(web => web
                 .UseKestrel()
@@ -177,6 +177,48 @@ public class LocalHostTests : IAsyncLifetime
 
         Assert.True(json.GetProperty("isBase64Encoded").GetBoolean());
         Assert.Equal(bytes.Length, json.GetProperty("bytes").GetInt32());
+    }
+
+    [Fact]
+    public async Task Post_BodyLargerThanLambdaAccepts_IsRefusedWith413()
+    {
+        var content = new ByteArrayContent(new byte[LambdaHostingExtensions.MaxRequestBodySize + 1]);
+        content.Headers.ContentType = new("application/octet-stream");
+        // Refused on its declared length, so the answer arrives before the body is sent.
+        var request = new HttpRequestMessage(HttpMethod.Post, "/notes/upload") { Content = content };
+        request.Headers.ExpectContinue = true;
+
+        var response = await _client.SendAsync(request);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        Assert.Equal("The request body is too large", json.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task Post_ChunkedBodyLargerThanLambdaAccepts_IsRefusedWith413()
+    {
+        var content = new StreamContent(new MemoryStream(new byte[LambdaHostingExtensions.MaxRequestBodySize + 1]));
+        content.Headers.ContentType = new("application/octet-stream");
+        var request = new HttpRequestMessage(HttpMethod.Post, "/notes/upload") { Content = content };
+        request.Headers.TransferEncodingChunked = true;
+
+        var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Post_BodyAtTheLimit_IsAccepted()
+    {
+        var content = new ByteArrayContent(new byte[LambdaHostingExtensions.MaxRequestBodySize]);
+        content.Headers.ContentType = new("application/octet-stream");
+
+        var response = await _client.PostAsync("/notes/upload", content);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(LambdaHostingExtensions.MaxRequestBodySize, json.GetProperty("bytes").GetInt64());
     }
 
     [Fact]
