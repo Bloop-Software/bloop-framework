@@ -80,6 +80,14 @@ public interface IActivationSource
     void Listen(Func<IReadOnlyList<string>, Task> received);
 }
 
+// Where the operating system hands the running app a web address the app has claimed,
+// such as an Apple universal link, rather than starting it with the address.
+public interface IWebLinkSource
+{
+    // Called on the thread the platform delivers the link on.
+    void Listen(Action<string> opened);
+}
+
 public sealed class InMemorySecureStore : ISecureStore
 {
     private readonly Dictionary<string, string> _values = [];
