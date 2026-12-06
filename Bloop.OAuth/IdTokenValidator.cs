@@ -9,6 +9,12 @@ public class IdTokenValidator(HttpClient httpClient, TimeProvider? timeProvider 
 {
     private static readonly TimeSpan KeyCacheLifetime = TimeSpan.FromHours(6);
 
+    private static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(2);
+
+    // However many tokens arrive signed with a key id the cached keys lack, the provider's
+    // keys are fetched again at most this often.
+    internal static readonly TimeSpan MinimumKeyRefreshInterval = TimeSpan.FromMinutes(5);
+
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly ConcurrentDictionary<string, (JsonWebKeySet Keys, DateTimeOffset FetchedAt)> _keyCache = new();
 
@@ -38,7 +44,8 @@ public class IdTokenValidator(HttpClient httpClient, TimeProvider? timeProvider 
 
         var result = await ValidateWithKeysAsync(handler, provider, idToken, issuers, forceRefresh: false, cancellationToken);
 
-        // Providers rotate signing keys; an unknown key id is worth one fresh fetch.
+        // Providers rotate signing keys; an unknown key id is worth a fresh fetch, now and
+        // again.
         if (!result.IsValid && result.Exception is SecurityTokenSignatureKeyNotFoundException)
             result = await ValidateWithKeysAsync(handler, provider, idToken, issuers, forceRefresh: true, cancellationToken);
 
@@ -54,12 +61,15 @@ public class IdTokenValidator(HttpClient httpClient, TimeProvider? timeProvider 
         if (string.IsNullOrEmpty(subject))
             throw Invalid("The id_token has no subject");
 
+        // Only the email claim is taken as the address. Microsoft's preferred_username is
+        // often an address too, but no one vouches for it and some users can change it, so
+        // reading it as Email would invite the "nOAuth" account takeover.
         return new IdTokenClaims(
             token.Issuer,
             subject,
             tenantId,
             GetClaim(token, "oid"),
-            GetClaim(token, "email") ?? GetClaim(token, "preferred_username"),
+            GetClaim(token, "email"),
             IsTrue(token, "email_verified"),
             GetClaim(token, "name"),
             GetClaim(token, "given_name"),
@@ -85,22 +95,33 @@ public class IdTokenValidator(HttpClient httpClient, TimeProvider? timeProvider 
             ValidateIssuer = true,
             ValidateAudience = true,
             ValidateLifetime = true,
+            LifetimeValidator = (notBefore, expires, _, _) => IsWithinLifetime(notBefore, expires),
             ValidateIssuerSigningKey = true,
             RequireSignedTokens = true,
             RequireExpirationTime = true,
-            ClockSkew = TimeSpan.FromMinutes(2),
+            ClockSkew = ClockSkew,
         };
 
         return await handler.ValidateTokenAsync(idToken, parameters);
+    }
+
+    // The handler's own lifetime check reads the system clock. Replacing it also replaces
+    // its demand for an expiry, which is made here instead.
+    private bool IsWithinLifetime(DateTime? notBefore, DateTime? expires)
+    {
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+        return expires is { } expiry
+            && now <= expiry.ToUniversalTime() + ClockSkew
+            && (notBefore is not { } start || (start <= expiry && start.ToUniversalTime() - ClockSkew <= now));
     }
 
     private async Task<JsonWebKeySet> GetKeysAsync(string jwksUri, bool forceRefresh, CancellationToken cancellationToken)
     {
         var now = _timeProvider.GetUtcNow();
 
-        if (!forceRefresh
-            && _keyCache.TryGetValue(jwksUri, out var cached)
-            && now - cached.FetchedAt < KeyCacheLifetime)
+        if (_keyCache.TryGetValue(jwksUri, out var cached)
+            && now - cached.FetchedAt < (forceRefresh ? MinimumKeyRefreshInterval : KeyCacheLifetime))
             return cached.Keys;
 
         var json = await httpClient.GetStringAsync(jwksUri, cancellationToken);

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using System.Security.Cryptography;
@@ -50,14 +51,15 @@ public class IdTokenValidatorTests
         string issuer,
         string audience,
         Dictionary<string, object> claims,
-        DateTime? expires = null)
+        DateTime? expires = null,
+        DateTime? notBefore = null)
     {
         return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = issuer,
             Audience = audience,
             Claims = claims,
-            NotBefore = DateTime.UtcNow.AddMinutes(-5),
+            NotBefore = notBefore ?? DateTime.UtcNow.AddMinutes(-5),
             Expires = expires ?? DateTime.UtcNow.AddMinutes(30),
             SigningCredentials = key.Credentials,
         });
@@ -86,10 +88,24 @@ public class IdTokenValidatorTests
         Assert.Equal("pairwise-subject", claims.Subject);
         Assert.Equal(TenantId, claims.TenantId);
         Assert.Equal("object-id-1", claims.ObjectId);
-        Assert.Equal("dhiren@example.com", claims.Email);
         Assert.False(claims.EmailVerified);
         Assert.Equal("Dhiren Example", claims.Name);
         Assert.Equal("https://login.microsoftonline.com/organizations/discovery/v2.0/keys", http.Requests.Single().Url);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_PreferredUsername_IsNeverTakenAsTheEmail()
+    {
+        var key = new SigningKey("k1");
+        var validator = new IdTokenValidator(new HttpClient(new StubHttpHandler().RespondJson(Jwks(key))));
+        var issuer = $"https://login.microsoftonline.com/{TenantId}/v2.0";
+
+        var withoutEmail = await validator.ValidateAsync(Microsoft, CreateToken(key, issuer, "client-ms", MicrosoftClaims()));
+        var withEmail = await validator.ValidateAsync(Microsoft, CreateToken(key, issuer, "client-ms",
+            new Dictionary<string, object>(MicrosoftClaims()) { ["email"] = "mailbox@example.com" }));
+
+        Assert.Null(withoutEmail.Email);
+        Assert.Equal("mailbox@example.com", withEmail.Email);
     }
 
     [Fact]
@@ -148,14 +164,39 @@ public class IdTokenValidatorTests
         var oldKey = new SigningKey("old");
         var newKey = new SigningKey("new");
         var http = new StubHttpHandler().RespondJson(Jwks(oldKey)).RespondJson(Jwks(oldKey, newKey));
-        var validator = new IdTokenValidator(new HttpClient(http));
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var validator = new IdTokenValidator(new HttpClient(http), clock);
 
         await validator.ValidateAsync(Google,
             CreateToken(oldKey, "https://accounts.google.com", "client-g", new() { ["sub"] = "1" }));
+        clock.Advance(IdTokenValidator.MinimumKeyRefreshInterval);
         var claims = await validator.ValidateAsync(Google,
             CreateToken(newKey, "https://accounts.google.com", "client-g", new() { ["sub"] = "2" }));
 
         Assert.Equal("2", claims.Subject);
+        Assert.Equal(2, http.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_UnknownKeyIds_RefetchKeysAtMostOncePerInterval()
+    {
+        var published = new SigningKey("published");
+        var unknown = new SigningKey("unknown");
+        var http = new StubHttpHandler().RespondJson(Jwks(published)).RespondJson(Jwks(published, unknown));
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var validator = new IdTokenValidator(new HttpClient(http), clock);
+        var token = CreateToken(unknown, "https://accounts.google.com", "client-g", new() { ["sub"] = "1" });
+
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            await AssertInvalidAsync(() => validator.ValidateAsync(Google, token));
+            clock.Advance(TimeSpan.FromSeconds(30));
+        }
+
+        Assert.Single(http.Requests);
+
+        clock.Advance(IdTokenValidator.MinimumKeyRefreshInterval);
+        Assert.Equal("1", (await validator.ValidateAsync(Google, token)).Subject);
         Assert.Equal(2, http.Requests.Count);
     }
 
@@ -209,6 +250,38 @@ public class IdTokenValidatorTests
         var validator = new IdTokenValidator(new HttpClient(new StubHttpHandler().RespondJson(Jwks(key))));
         var token = CreateToken(key, "https://accounts.google.com", "client-g", new() { ["sub"] = "1" },
             expires: DateTime.UtcNow.AddMinutes(-3));
+
+        await AssertInvalidAsync(() => validator.ValidateAsync(Google, token));
+    }
+
+    [Fact]
+    public async Task ValidateAsync_Lifetime_IsJudgedByTheInjectedClock()
+    {
+        var key = new SigningKey("k1");
+        var issued = new DateTime(2026, 1, 1, 9, 0, 0, DateTimeKind.Utc);
+        var token = CreateToken(key, "https://accounts.google.com", "client-g", new() { ["sub"] = "1" },
+            expires: issued.AddHours(1), notBefore: issued);
+        IdTokenValidator At(DateTime now) => new(
+            new HttpClient(new StubHttpHandler().RespondJson(Jwks(key))), new FakeTimeProvider(new DateTimeOffset(now)));
+
+        Assert.Equal("1", (await At(issued.AddMinutes(30)).ValidateAsync(Google, token)).Subject);
+        Assert.Equal("1", (await At(issued.AddMinutes(61)).ValidateAsync(Google, token)).Subject);
+        await AssertInvalidAsync(() => At(issued.AddMinutes(63)).ValidateAsync(Google, token));
+        await AssertInvalidAsync(() => At(issued.AddMinutes(-3)).ValidateAsync(Google, token));
+    }
+
+    [Fact]
+    public async Task ValidateAsync_TokenWithoutExpiry_Fails()
+    {
+        var key = new SigningKey("k1");
+        var validator = new IdTokenValidator(new HttpClient(new StubHttpHandler().RespondJson(Jwks(key))));
+        var token = new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false }.CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = "https://accounts.google.com",
+            Audience = "client-g",
+            Claims = new Dictionary<string, object> { ["sub"] = "1" },
+            SigningCredentials = key.Credentials,
+        });
 
         await AssertInvalidAsync(() => validator.ValidateAsync(Google, token));
     }
