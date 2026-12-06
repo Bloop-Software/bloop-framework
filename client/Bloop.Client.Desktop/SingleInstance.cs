@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -10,15 +11,18 @@ namespace Bloop.Client.Desktop;
 // One running copy of an app per user, across all of that user's sessions on the
 // machine, as the pipe a later launch hands its arguments to is. A later launch finds
 // the copy that is running, hands it its arguments over a pipe only the same user can
-// open, and ends.
+// open, and ends once that copy has answered that it took them.
 public sealed partial class SingleInstance : IActivationSource, IDisposable
 {
     private const int MaxArguments = 32;
     private const int MaxArgumentBytes = 8 * 1024;
     private const PipeOptions Options = PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous;
+    private const byte Taken = 1;
 
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ForwardTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan TakeOverStep = TimeSpan.FromSeconds(1);
 
     private readonly Mutex _mutex;
     private readonly string _pipeName;
@@ -46,9 +50,35 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
         return new SingleInstance(mutex, PipeNameFor(name), isFirst);
     }
 
-    // A running copy that does not answer may be closing. Once it lets go, this copy
-    // takes its place and later launches reach this one. False when the running copy
-    // still holds on after the wait. Call it on the thread that will dispose this.
+    // Whether this launch is to run the app. The first copy is. A later launch hands its
+    // arguments to the copy that is running and is not. A running copy that takes
+    // nothing may be closing, so the launch takes its place once it lets go; if another
+    // launch took its place first, that one is handed the arguments instead. False too
+    // when nothing takes the arguments or lets go within the patience. Call it on the
+    // thread that will dispose this.
+    public bool ShouldRun(IReadOnlyList<string> arguments, TimeSpan patience)
+    {
+        var started = Stopwatch.GetTimestamp();
+
+        while (!IsFirst)
+        {
+            var left = patience - Stopwatch.GetElapsedTime(started);
+            if (left <= TimeSpan.Zero)
+                return false;
+
+            if (ForwardAsync(arguments, Shortest(left, ForwardTimeout)).GetAwaiter().GetResult())
+                return false;
+
+            left = patience - Stopwatch.GetElapsedTime(started);
+            TakeOver(Shortest(left > TimeSpan.Zero ? left : TimeSpan.Zero, TakeOverStep));
+        }
+
+        return true;
+    }
+
+    // Once the running copy lets go, this copy takes its place and later launches reach
+    // this one. False when the running copy still holds on after the wait. Call it on
+    // the thread that will dispose this.
     public bool TakeOver(TimeSpan wait)
     {
         if (IsFirst)
@@ -79,22 +109,28 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
         }
     }
 
-    // False when the running copy could not be reached in time.
+    // False when the running copy could not be reached, or did not answer that it took
+    // the arguments, in time.
     public async Task<bool> ForwardAsync(IReadOnlyList<string> arguments, TimeSpan timeout)
     {
         using var deadline = new CancellationTokenSource(timeout);
 
         try
         {
-            await using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.Out, Options);
-            await pipe.ConnectAsync(deadline.Token);
+            var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, Options);
+            await using (pipe.ConfigureAwait(false))
+            {
+                await pipe.ConnectAsync(deadline.Token).ConfigureAwait(false);
 
-            if (OperatingSystem.IsWindows())
-                LetTheRunningCopyComeForward(pipe);
+                if (OperatingSystem.IsWindows())
+                    LetTheRunningCopyComeForward(pipe);
 
-            await pipe.WriteAsync(Encode(arguments), deadline.Token);
-            await pipe.FlushAsync(deadline.Token);
-            return true;
+                await pipe.WriteAsync(Encode(arguments), deadline.Token).ConfigureAwait(false);
+                await pipe.FlushAsync(deadline.Token).ConfigureAwait(false);
+
+                var answer = new byte[1];
+                return await pipe.ReadAsync(answer, deadline.Token).ConfigureAwait(false) == 1 && answer[0] == Taken;
+            }
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or TimeoutException or UnauthorizedAccessException)
         {
@@ -102,10 +138,18 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
         }
     }
 
+    // Later launches no longer reach this copy, and wait for it to let go instead. Call
+    // it once the app has begun to close, when it can no longer act on arguments.
+    public void StopAccepting()
+    {
+        lock (_gate)
+            _stop.Cancel();
+    }
+
     // Once this returns, later launches no longer reach this copy.
     public void Dispose()
     {
-        _stop.Cancel();
+        StopAccepting();
 
         try
         {
@@ -212,10 +256,14 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
         _accepting = AcceptAsync(_stop.Token);
     }
 
-    private NamedPipeServerStream OpenPipe() => new(
-        _pipeName, PipeDirection.In, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, Options);
+    private static TimeSpan Shortest(TimeSpan first, TimeSpan second) => first < second ? first : second;
 
-    // A launch that sends something unreadable, or gives up half way, is ignored.
+    private NamedPipeServerStream OpenPipe() => new(
+        _pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, Options);
+
+    // A launch that sends something unreadable, or gives up half way, is ignored. Once
+    // the answer is written, the pipe stays open until the launch closes its end, so
+    // closing this end cannot discard an answer the launch has not read.
     private async Task ReceiveAsync(NamedPipeServerStream pipe, CancellationToken cancellationToken)
     {
         await using (pipe.ConfigureAwait(false))
@@ -225,8 +273,13 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
                 using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 reading.CancelAfter(ReadTimeout);
 
-                if (await ReadAsync(pipe, reading.Token).ConfigureAwait(false) is { } arguments)
-                    Deliver(arguments);
+                if (await ReadAsync(pipe, reading.Token).ConfigureAwait(false) is not { } arguments
+                    || !Deliver(arguments))
+                    return;
+
+                await pipe.WriteAsync(new[] { Taken }, reading.Token).ConfigureAwait(false);
+                await pipe.FlushAsync(reading.Token).ConfigureAwait(false);
+                _ = await pipe.ReadAsync(new byte[1], reading.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException)
             {
@@ -234,14 +287,19 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
         }
     }
 
-    private void Deliver(IReadOnlyList<string> arguments)
+    private bool Deliver(IReadOnlyList<string> arguments)
     {
         lock (_gate)
         {
+            if (_stop.IsCancellationRequested)
+                return false;
+
             if (_received is { } received)
                 received(arguments);
             else
                 _waiting.Add(arguments);
+
+            return true;
         }
     }
 

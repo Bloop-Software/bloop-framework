@@ -26,6 +26,28 @@ public class SingleInstanceTests
         }, done.Task);
     }
 
+    // On a thread of its own that lives until the test is finished, as a launch's Main
+    // does, since the thread that takes the running copy's place holds it.
+    private static Task<(SingleInstance Instance, string Argument, bool Runs)> LaunchAsync(
+        string name, string argument, ManualResetEventSlim finished)
+    {
+        var launched = new TaskCompletionSource<(SingleInstance, string, bool)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        new Thread(() =>
+        {
+            try
+            {
+                using var instance = SingleInstance.Claim(name);
+                launched.SetResult((instance, argument, instance.ShouldRun([argument], TimeSpan.FromSeconds(15))));
+                finished.Wait();
+            }
+            catch (Exception ex)
+            {
+                launched.TrySetException(ex);
+            }
+        }) { IsBackground = true }.Start();
+        return launched.Task;
+    }
+
     [Fact]
     public async Task ALaterLaunch_HandsItsArgumentsToTheRunningCopy()
     {
@@ -128,6 +150,94 @@ public class SingleInstanceTests
         Assert.False(next.IsFirst);
         Assert.True(await next.ForwardAsync(["after the hand-over"], Patience));
         Assert.Equal(["after the hand-over"], Assert.Single(await received.WaitAsync(Patience)));
+    }
+
+    [Fact]
+    public async Task ALaterLaunch_ShouldNotRun_OnceTheRunningCopyHasItsArguments()
+    {
+        var name = UniqueName();
+        using var running = SingleInstance.Claim(name);
+        var (listener, received) = Expect(1);
+        running.Listen(listener);
+
+        using var later = SingleInstance.Claim(name);
+
+        Assert.True(running.ShouldRun(["first"], Patience));
+        Assert.False(later.ShouldRun(["later"], Patience));
+        Assert.Equal(["later"], Assert.Single(await received.WaitAsync(Patience)));
+    }
+
+    [Fact]
+    public async Task OnceTheRunningCopyStopsAccepting_ALaterLaunchIsNotToldItsArgumentsWereTaken()
+    {
+        var name = UniqueName();
+        using var running = SingleInstance.Claim(name);
+        var (listener, received) = Expect(1);
+        running.Listen(listener);
+        running.StopAccepting();
+
+        using var later = SingleInstance.Claim(name);
+
+        Assert.False(await later.ForwardAsync(["too late"], TimeSpan.FromMilliseconds(500)));
+        Assert.False(received.IsCompleted);
+    }
+
+    // As a closing copy's pipe can, on Unix especially, where a launch's connection is
+    // queued before anyone accepts it.
+    [Fact]
+    public async Task APipeThatTakesTheArgumentsButNeverAnswers_IsNotAHandOver()
+    {
+        var name = UniqueName();
+        using var held = new Mutex(
+            initiallyOwned: true, name, new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = false }, out _);
+        await using var silent = new NamedPipeServerStream(
+            SingleInstance.PipeNameFor(name), PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+        var connected = silent.WaitForConnectionAsync(TestContext.Current.CancellationToken);
+
+        using var later = SingleInstance.Claim(name);
+
+        Assert.False(await later.ForwardAsync(["unanswered"], TimeSpan.FromMilliseconds(500)));
+        await connected.WaitAsync(Patience, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task TwoLaunchesWhileTheRunningCopyCloses_OneTakesItsPlace_AndTheOtherHandsItItsArguments()
+    {
+        var name = UniqueName();
+        using var claimed = new ManualResetEventSlim();
+        using var closing = new ManualResetEventSlim();
+        var owner = new Thread(() =>
+        {
+            using var running = SingleInstance.Claim(name);
+            running.StopAccepting();
+            claimed.Set();
+            closing.Wait();
+        });
+        owner.Start();
+        claimed.Wait(Patience);
+
+        var finished = new ManualResetEventSlim();
+        var first = LaunchAsync(name, "first", finished);
+        var second = LaunchAsync(name, "second", finished);
+        await Task.Delay(TimeSpan.FromMilliseconds(500), TestContext.Current.CancellationToken);
+        closing.Set();
+
+        try
+        {
+            var launches = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+            var winner = Assert.Single(launches, l => l.Runs);
+            var loser = Assert.Single(launches, l => !l.Runs);
+            Assert.True(winner.Instance.IsFirst);
+            var (listener, received) = Expect(1);
+            winner.Instance.Listen(listener);
+            Assert.Equal([loser.Argument], Assert.Single(await received.WaitAsync(Patience)));
+        }
+        finally
+        {
+            finished.Set();
+            owner.Join(Patience);
+        }
     }
 
     [Fact]
