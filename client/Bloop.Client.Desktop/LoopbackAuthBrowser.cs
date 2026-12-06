@@ -9,8 +9,12 @@ namespace Bloop.Client.Desktop;
 // when the browser is redirected back to that port.
 public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpan? timeout = null) : IAuthBrowser
 {
+    // As long as the longest hosted sign-in, an emailed code's 30 minutes, so the server
+    // gives up on a flow before the app does and never sends the browser to a closed port.
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(30);
+
     private readonly Action<Uri> _openBrowser = openBrowser ?? OpenInDefaultBrowser;
-    private readonly TimeSpan _timeout = timeout ?? TimeSpan.FromMinutes(5);
+    private readonly TimeSpan _timeout = timeout ?? DefaultTimeout;
 
     public Task<IAuthBrowserSession> BeginAsync(CancellationToken cancellationToken = default)
     {
@@ -71,13 +75,19 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
 
             while (true)
             {
+                var accepting = listener.GetContextAsync();
                 HttpListenerContext context;
                 try
                 {
-                    context = await listener.GetContextAsync().WaitAsync(timeoutSource.Token);
+                    context = await accepting.WaitAsync(timeoutSource.Token);
                 }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException)
                 {
+                    _ = AnswerLateArrivalsAsync(accepting);
+
+                    if (cancellationToken.IsCancellationRequested)
+                        throw;
+
                     throw new TimeoutException("Sign-in was not completed in the browser in time");
                 }
 
@@ -101,22 +111,44 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
             }
         }
 
-        // The browser may already have gone; that must not lose the answer just received.
-        private static async Task RespondAsync(HttpListenerContext context, bool isAnswer)
+        // Whatever reaches the port once the app has stopped waiting, until the session is
+        // closed, is told that this sign-in is over rather than left hanging. Nothing in it
+        // is read.
+        private async Task AnswerLateArrivalsAsync(Task<HttpListenerContext> accepting)
         {
             try
             {
-                if (!isAnswer)
+                while (true)
                 {
-                    context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
-                    context.Response.Close();
-                    return;
+                    var context = await accepting;
+                    await RespondAsync(context, HttpStatusCode.Gone, Page(ClientStrings.BrowserSignInEnded, ClientStrings.BrowserStartAgain));
+                    accepting = listener.GetContextAsync();
+                }
+            }
+            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException or InvalidOperationException)
+            {
+            }
+        }
+
+        private static Task RespondAsync(HttpListenerContext context, bool isAnswer) => isAnswer
+            ? RespondAsync(context, HttpStatusCode.OK, Page(ClientStrings.BrowserReturnToApp, ClientStrings.BrowserCloseWindow))
+            : RespondAsync(context, HttpStatusCode.BadRequest, page: null);
+
+        // The browser may already have gone; that must not lose the answer just received.
+        private static async Task RespondAsync(HttpListenerContext context, HttpStatusCode status, string? page)
+        {
+            try
+            {
+                context.Response.StatusCode = (int)status;
+
+                if (page != null)
+                {
+                    var body = Encoding.UTF8.GetBytes(page);
+                    context.Response.ContentType = "text/html; charset=utf-8";
+                    context.Response.ContentLength64 = body.Length;
+                    await context.Response.OutputStream.WriteAsync(body);
                 }
 
-                var body = Encoding.UTF8.GetBytes(AnswerPage());
-                context.Response.ContentType = "text/html; charset=utf-8";
-                context.Response.ContentLength64 = body.Length;
-                await context.Response.OutputStream.WriteAsync(body);
                 context.Response.Close();
             }
             catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException)
@@ -124,10 +156,10 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
             }
         }
 
-        private static string AnswerPage() =>
+        private static string Page(string heading, string text) =>
             "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + WebUtility.HtmlEncode(ClientStrings.BrowserPageTitle) +
-            "</title>" + PageStyle + "</head><body><h2>" + WebUtility.HtmlEncode(ClientStrings.BrowserReturnToApp) +
-            "</h2><p>" + WebUtility.HtmlEncode(ClientStrings.BrowserCloseWindow) + "</p></body></html>";
+            "</title>" + PageStyle + "</head><body><h2>" + WebUtility.HtmlEncode(heading) +
+            "</h2><p>" + WebUtility.HtmlEncode(text) + "</p></body></html>";
 
         public ValueTask DisposeAsync()
         {

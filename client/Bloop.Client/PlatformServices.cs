@@ -70,6 +70,15 @@ public interface IClipboardWriter
     Task SetTextAsync(string text);
 }
 
+// Where the platform runs one copy of the app, a later launch hands its arguments, such
+// as a link the operating system opened with the app, to the copy already running.
+public interface IActivationSource
+{
+    // Called on a background thread. Arguments that arrived before Listen are handed
+    // over at once.
+    void Listen(Action<IReadOnlyList<string>> received);
+}
+
 public sealed class InMemorySecureStore : ISecureStore
 {
     private readonly Dictionary<string, string> _values = [];

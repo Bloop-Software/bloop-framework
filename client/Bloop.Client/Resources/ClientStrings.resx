@@ -59,4 +59,10 @@
   <data name="BrowserCloseWindow" xml:space="preserve">
     <value>You can close this window.</value>
   </data>
+  <data name="BrowserSignInEnded" xml:space="preserve">
+    <value>This sign-in has ended</value>
+  </data>
+  <data name="BrowserStartAgain" xml:space="preserve">
+    <value>It took too long, so the app stopped waiting. Return to the app and sign in again.</value>
+  </data>
 </root>
