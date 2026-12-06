@@ -83,8 +83,6 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
                 }
                 catch (OperationCanceledException)
                 {
-                    _ = AnswerLateArrivalsAsync(accepting);
-
                     if (cancellationToken.IsCancellationRequested)
                         throw;
 
@@ -108,25 +106,6 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
 
                 if (isAnswer)
                     return parameters;
-            }
-        }
-
-        // Whatever reaches the port once the app has stopped waiting, until the session is
-        // closed, is told that this sign-in is over rather than left hanging. Nothing in it
-        // is read.
-        private async Task AnswerLateArrivalsAsync(Task<HttpListenerContext> accepting)
-        {
-            try
-            {
-                while (true)
-                {
-                    var context = await accepting;
-                    await RespondAsync(context, HttpStatusCode.Gone, Page(ClientStrings.BrowserSignInEnded, ClientStrings.BrowserStartAgain));
-                    accepting = listener.GetContextAsync();
-                }
-            }
-            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException or InvalidOperationException)
-            {
             }
         }
 

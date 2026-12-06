@@ -275,30 +275,6 @@ public class LoopbackAuthBrowserTests
         Assert.Equal(TimeSpan.FromMinutes(30), LoopbackAuthBrowser.DefaultTimeout);
 
     [Fact]
-    public async Task Session_ARedirectAfterTheAppStoppedWaiting_IsToldTheSignInEnded()
-    {
-        var browser = new LoopbackAuthBrowser(_ => { }, TimeSpan.FromMilliseconds(100));
-        var session = await browser.BeginAsync();
-        var redirectUri = session.RedirectUri;
-        await Assert.ThrowsAsync<TimeoutException>(() => session.OpenAndWaitAsync(Authorize, "s"));
-
-        using var http = new HttpClient();
-        var late = await http.GetAsync(redirectUri + "?code=abc&state=s", TestContext.Current.CancellationToken);
-        var later = await http.GetAsync(redirectUri + "?code=abc&state=s", TestContext.Current.CancellationToken);
-
-        Assert.Equal(HttpStatusCode.Gone, late.StatusCode);
-        Assert.Equal(HttpStatusCode.Gone, later.StatusCode);
-        var html = await late.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-        Assert.Contains(WebUtility.HtmlEncode(ClientStrings.BrowserSignInEnded), html);
-        Assert.Contains(WebUtility.HtmlEncode(ClientStrings.BrowserStartAgain), html);
-
-        await session.DisposeAsync();
-
-        await Assert.ThrowsAsync<HttpRequestException>(
-            () => http.GetAsync(redirectUri + "?code=abc&state=s", TestContext.Current.CancellationToken));
-    }
-
-    [Fact]
     public async Task Sessions_UseDifferentPorts()
     {
         var browser = new LoopbackAuthBrowser(_ => { });
