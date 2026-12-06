@@ -336,20 +336,40 @@ public class SharedConnectionTests : PostgresTestBase
     }
 
     [Fact]
-    public async Task UnitOfWork_WithRetryingTurnedOn_StillCommits()
+    public async Task UnitOfWork_WithRetryingTurnedOn_IsRefusedBeforeAnyWorkRuns()
     {
         await using var shop = new ShopDbContext(new DbContextOptionsBuilder<ShopDbContext>()
             .UseNpgsql(Database.ConnectionString, npgsql => npgsql.EnableRetryOnFailure()).Options);
         var unit = new UnitOfWork(shop);
+        var ran = false;
 
-        await unit.ExecuteAsync(() =>
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => unit.ExecuteAsync(() =>
         {
-            shop.Orders.Add(NewOrder("UOW-4"));
+            ran = true;
             return Task.CompletedTask;
-        });
+        }));
 
+        Assert.Contains("cannot be retried", refused.Message);
+        Assert.False(ran);
+        Assert.False(unit.IsActive);
+    }
+
+    [Fact]
+    public async Task UnitOfWork_WhoseCommitFails_ForgetsWhatItSaved()
+    {
+        await using var shop = Context();
+        var unit = new UnitOfWork(shop);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => unit.ExecuteAsync(async () =>
+        {
+            shop.Orders.Add(NewOrder("UOW-5"));
+            await shop.SaveChangesAsync();
+            await shop.Database.CurrentTransaction!.RollbackAsync();
+        }));
+
+        Assert.Empty(shop.ChangeTracker.Entries());
         await using var check = Context();
-        Assert.Equal("UOW-4", (await check.Orders.SingleAsync()).Reference);
+        Assert.False(await check.Orders.AnyAsync(o => o.Reference == "UOW-5"));
     }
 
     [Fact]

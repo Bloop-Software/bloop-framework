@@ -58,33 +58,41 @@ public sealed class UnitOfWork : IUnitOfWork
         _isActive = true;
         try
         {
+            var database = _contexts[0].Database;
+
             // The in-memory provider used by unit tests has no transactions.
-            if (!_contexts[0].Database.IsRelational())
+            if (!database.IsRelational())
                 return await RunAndSaveAsync(work, cancellationToken);
 
-            // Inside the provider's execution strategy, so a deployment that turns on
-            // retrying runs the whole unit again, the work included, rather than refusing
-            // a transaction it began itself.
-            return await _contexts[0].Database.CreateExecutionStrategy().ExecuteAsync(
-                async ct =>
-                {
-                    await using var transaction = await _contexts[0].Database.BeginTransactionAsync(ct);
-                    try
-                    {
-                        foreach (var context in _contexts.Skip(1))
-                            await context.Database.UseTransactionAsync(transaction.GetDbTransaction(), ct);
+            // Running the work again is not safe in general: it may change what it was given
+            // or what it read before the unit began, and only the unit's own writes roll back.
+            if (database.CreateExecutionStrategy().RetriesOnFailure)
+            {
+                throw new InvalidOperationException(
+                    "A unit of work cannot be retried on failure; turn off retrying for the contexts it uses");
+            }
 
-                        var result = await RunAndSaveAsync(work, ct);
-                        await transaction.CommitAsync(ct);
-                        return result;
-                    }
-                    finally
-                    {
-                        foreach (var context in _contexts.Skip(1))
-                            await context.Database.UseTransactionAsync(null, CancellationToken.None);
-                    }
-                },
-                cancellationToken);
+            await using var transaction = await database.BeginTransactionAsync(cancellationToken);
+            try
+            {
+                foreach (var context in _contexts.Skip(1))
+                    await context.Database.UseTransactionAsync(transaction.GetDbTransaction(), cancellationToken);
+
+                var result = await RunAndSaveAsync(work, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return result;
+            }
+            catch
+            {
+                // A save the commit then lost has marked its entities as stored.
+                ForgetTrackedEntities();
+                throw;
+            }
+            finally
+            {
+                foreach (var context in _contexts.Skip(1))
+                    await context.Database.UseTransactionAsync(null, CancellationToken.None);
+            }
         }
         finally
         {
@@ -105,13 +113,17 @@ public sealed class UnitOfWork : IUnitOfWork
         }
         catch
         {
-            // Entities from the failed work must not be picked up by a later save in the
-            // same scope, such as one that records the failure.
-            foreach (var context in _contexts)
-                context.ChangeTracker.Clear();
-
+            ForgetTrackedEntities();
             throw;
         }
+    }
+
+    // Entities from failed work must not be picked up by a later save in the same scope,
+    // such as one that records the failure.
+    private void ForgetTrackedEntities()
+    {
+        foreach (var context in _contexts)
+            context.ChangeTracker.Clear();
     }
 }
 
