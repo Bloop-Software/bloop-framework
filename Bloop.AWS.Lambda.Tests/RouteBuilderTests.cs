@@ -88,6 +88,47 @@ public class RouteBuilderTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Match_LiteralsArePreferredByPosition_WhateverTheRegistrationOrder(bool reversed)
+    {
+        (string Template, string Method)[] templates =
+        [
+            ("/sites/{siteId}/members", "GET"),
+            ("/sites/current/{memberId}", "GET"),
+            ("/sites/{siteId}/{memberId}", "GET"),
+        ];
+        var routes = new RouteBuilder();
+        foreach (var (template, method) in reversed ? templates.Reverse() : templates)
+            routes.Map(method, template, Noop);
+
+        Assert.Equal("/sites/current/{memberId}", routes.Match("GET", ["sites", "current", "members"]).Route!.Template.Text);
+        Assert.Equal("/sites/{siteId}/members", routes.Match("GET", ["sites", "mine", "members"]).Route!.Template.Text);
+        Assert.Equal("/sites/{siteId}/{memberId}", routes.Match("GET", ["sites", "mine", "theirs"]).Route!.Template.Text);
+    }
+
+    [Theory]
+    [InlineData("GET", "/tasks/{id}")]
+    [InlineData("get", "/tasks/{taskId}")]
+    [InlineData("GET", "/Tasks/{other}/")]
+    public void Map_SameMethodAndTemplateTwice_Throws(string method, string template)
+    {
+        var routes = new RouteBuilder().Get("/tasks/{id}", Noop);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => routes.Map(method, template, Noop));
+
+        Assert.Contains("already mapped as 'GET /tasks/{id}'", ex.Message);
+    }
+
+    [Fact]
+    public void Map_SameTemplateForAnotherMethod_IsAllowed()
+    {
+        var routes = new RouteBuilder().Get("/tasks/{id}", Noop).Delete("/tasks/{id}", Noop);
+
+        Assert.Equal("DELETE", routes.Match("DELETE", ["tasks", "7"]).Route!.Method);
+    }
+
+    [Theory]
     [InlineData("/")]
     [InlineData("/tasks/x{id}")]
     [InlineData("/tasks/{id}/sub/{id}")]

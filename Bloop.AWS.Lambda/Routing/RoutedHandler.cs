@@ -16,6 +16,9 @@ public abstract class RoutedHandler : LambdaHost
 
     protected override bool IsAnswerForTheCaller(Exception exception) => exception is WebApiException;
 
+    // A route mapped twice fails here, as the handler starts, rather than on a request.
+    private protected override void Prepare() => GetRoutes();
+
     // Declared on the method so that it applies whichever assembly the deriving handler
     // lives in; no handler project needs its own serializer declaration.
     [LambdaSerializer(typeof(DefaultLambdaJsonSerializer))]

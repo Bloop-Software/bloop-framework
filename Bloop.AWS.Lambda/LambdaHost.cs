@@ -48,7 +48,17 @@ public abstract class LambdaHost
 
     public virtual void ConfigureServices(IServiceCollection services, IConfiguration configuration) { }
 
-    public void UseServices(IServiceProvider services) => _hostServices = services;
+    public void UseServices(IServiceProvider services)
+    {
+        _hostServices = services;
+        Prepare();
+    }
+
+    // Checks what the handler kind can check before its first invocation, once it is
+    // given or builds its services.
+    private protected virtual void Prepare()
+    {
+    }
 
     protected IServiceProvider RootServices =>
         _hostServices
@@ -150,6 +160,8 @@ public abstract class LambdaHost
 
     private ServiceProvider BuildOwnedProvider()
     {
+        Prepare();
+
         var configuration = new ConfigurationBuilder().AddEnvironmentVariables().AddSecretsManager().Build();
 
         var services = new ServiceCollection();

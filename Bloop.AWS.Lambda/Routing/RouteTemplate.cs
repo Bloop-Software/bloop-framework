@@ -8,12 +8,14 @@ internal sealed class RouteTemplate
     {
         Text = text;
         _segments = segments;
-        LiteralCount = segments.Count(s => !s.IsParameter);
+        Shape = "/" + string.Join('/', segments.Select(s => s.IsParameter ? "{}" : s.Value.ToUpperInvariant()));
     }
 
     public string Text { get; }
 
-    public int LiteralCount { get; }
+    // The template with its parameters left unnamed. Templates of the same shape match
+    // exactly the same paths.
+    public string Shape { get; }
 
     public static RouteTemplate Parse(string template)
     {
@@ -42,6 +44,20 @@ internal sealed class RouteTemplate
             throw new ArgumentException($"Route '{template}' has no segments", nameof(template));
 
         return new RouteTemplate(template, segments);
+    }
+
+    // Of two templates that match the same path, the more specific one has a literal at
+    // the first segment where the other has a parameter. Both have the same literal
+    // wherever both have one, so this decides between any two templates of different shape.
+    public bool IsMoreSpecificThan(RouteTemplate other)
+    {
+        for (var i = 0; i < _segments.Length && i < other._segments.Length; i++)
+        {
+            if (_segments[i].IsParameter != other._segments[i].IsParameter)
+                return !_segments[i].IsParameter;
+        }
+
+        return false;
     }
 
     // Segments arrive decoded exactly once by GatewayEvent.ResolveRouteSegments, so they

@@ -347,6 +347,31 @@ public class RoutedHandlerTests
         Assert.Equal(200, response.StatusCode);
     }
 
+    private sealed class TwiceMappedHandler : RoutedHandler
+    {
+        protected override void MapRoutes(RouteBuilder routes) => routes
+            .Get("/twice/{id}", _ => Task.FromResult(ApiResult.NoContent()))
+            .Get("/twice/{name}", _ => Task.FromResult(ApiResult.NoContent()));
+    }
+
+    [Fact]
+    public void UseServices_RouteMappedTwice_FailsAsTheHandlerStarts()
+    {
+        var services = new ServiceCollection().AddLogging().AddLambdaHostServices().BuildServiceProvider();
+
+        var ex = Assert.Throws<InvalidOperationException>(() => new TwiceMappedHandler().UseServices(services));
+
+        Assert.Contains("already mapped", ex.Message);
+    }
+
+    [Fact]
+    public async Task Handle_RouteMappedTwice_IsNeverServed()
+    {
+        var response = await Send(new TwiceMappedHandler(), Event("GET", "/twice/1"));
+
+        Assert.Equal(500, response.StatusCode);
+    }
+
     [Fact]
     public async Task Handle_DifferentHandlerTypes_GetSeparateServiceProviders()
     {
