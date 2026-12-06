@@ -1,5 +1,4 @@
 using Amazon.Lambda.CloudWatchEvents.ScheduledEvents;
-using Amazon.Lambda.SQSEvents;
 using Bloop.AWS.Lambda.Routing;
 using Bloop.Hosting;
 using Bloop.WebApi;
@@ -46,18 +45,6 @@ public class FailureHandlingTests
             throw new WebApiException(HttpStatusCode.Conflict, "Already done");
     }
 
-    private sealed class RefusedMessages : QueueHandler<string>
-    {
-        public static readonly CapturedErrors Errors = new();
-
-        public override void ConfigureServices(IServiceCollection services, IConfiguration configuration) =>
-            services.AddLogging(logging => logging.AddProvider(Errors));
-
-        protected override Task HandleMessageAsync(
-            IServiceProvider services, string message, CancellationToken cancellationToken) =>
-            throw new WebApiException(HttpStatusCode.NotFound, "No such thing");
-    }
-
     private sealed class RefusingApi : RoutedHandler
     {
         public static readonly CapturedErrors Errors = new();
@@ -79,17 +66,6 @@ public class FailureHandlingTests
             () => new RefusedJob().Handle(new ScheduledEvent(), new TestLambdaContext()));
 
         Assert.IsType<WebApiException>(Assert.Single(RefusedJob.Errors.Exceptions));
-    }
-
-    [Fact]
-    public async Task QueuedWork_RefusedByBusinessRules_IsLoggedAndReportedAsFailed()
-    {
-        var batch = new SQSEvent { Records = [new SQSEvent.SQSMessage { MessageId = "1", Body = "\"x\"" }] };
-
-        var response = await new RefusedMessages().Handle(batch, new TestLambdaContext());
-
-        Assert.Equal("1", Assert.Single(response.BatchItemFailures).ItemIdentifier);
-        Assert.IsType<WebApiException>(Assert.Single(RefusedMessages.Errors.Exceptions));
     }
 
     [Fact]

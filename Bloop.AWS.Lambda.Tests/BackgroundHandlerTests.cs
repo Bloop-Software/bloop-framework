@@ -1,5 +1,4 @@
 using Amazon.Lambda.CloudWatchEvents.ScheduledEvents;
-using Amazon.Lambda.SQSEvents;
 using Bloop.WebApi;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,7 +12,6 @@ public class BackgroundHandlerTests
     private sealed class Counter
     {
         public int Runs;
-        public List<string> Handled { get; } = [];
         public List<string?> CallerAddresses { get; } = [];
     }
 
@@ -39,22 +37,6 @@ public class BackgroundHandlerTests
             throw new InvalidOperationException("job failed");
     }
 
-    private sealed record Job(string Name);
-
-    private sealed class JobHandler : QueueHandler<Job>
-    {
-        public static readonly Counter Counter = new();
-
-        protected override Task HandleMessageAsync(IServiceProvider services, Job message, CancellationToken cancellationToken)
-        {
-            if (message.Name == "bad")
-                throw new InvalidOperationException("cannot process");
-
-            Counter.Handled.Add(message.Name);
-            return Task.CompletedTask;
-        }
-    }
-
     [Fact]
     public async Task ScheduledHandler_RunsInAScopeWithNoCaller()
     {
@@ -69,26 +51,6 @@ public class BackgroundHandlerTests
     {
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => new FailingHandler().Handle(new ScheduledEvent(), new TestLambdaContext()));
-    }
-
-    [Fact]
-    public async Task QueueHandler_ReportsOnlyTheMessagesThatFailed()
-    {
-        var batch = new SQSEvent
-        {
-            Records =
-            [
-                new SQSEvent.SQSMessage { MessageId = "1", Body = """{"name":"first"}""" },
-                new SQSEvent.SQSMessage { MessageId = "2", Body = """{"name":"bad"}""" },
-                new SQSEvent.SQSMessage { MessageId = "3", Body = "not json" },
-                new SQSEvent.SQSMessage { MessageId = "4", Body = """{"name":"last"}""" },
-            ],
-        };
-
-        var response = await new JobHandler().Handle(batch, new TestLambdaContext());
-
-        Assert.Equal(["first", "last"], JobHandler.Counter.Handled);
-        Assert.Equal(["2", "3"], response.BatchItemFailures.Select(f => f.ItemIdentifier));
     }
 }
 
