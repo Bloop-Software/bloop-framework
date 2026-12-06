@@ -31,6 +31,32 @@ public static class DesktopSecureStore
 
     internal static string FileNameFor(string key) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..32];
+
+    // The new content goes to a sibling file, reaches the disk, and only then replaces the
+    // old file in one step, so a crash leaves the old value or the new one, never a part.
+    internal static async Task ReplaceFileAsync(string path, Func<Stream, Task> write, UnixFileMode? unixCreateMode = null)
+    {
+        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+        if (unixCreateMode is { } mode && !OperatingSystem.IsWindows())
+            options.UnixCreateMode = mode;
+
+        try
+        {
+            await using (var stream = new FileStream(temporary, options))
+            {
+                await write(stream);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
 }
 
 // Values are stored unencrypted, protected only by file permissions. A development
@@ -48,8 +74,8 @@ public sealed class FileSecureStore(string applicationName) : ISecureStore
         return File.Exists(path) ? await File.ReadAllTextAsync(path) : null;
     }
 
-    // The file is created private and only then written, and it replaces the old value
-    // in one step, so the secret is never readable by others and never half-written.
+    // The file is created private and only then written, so the secret is never
+    // readable by others.
     public async Task SetAsync(string key, string value)
     {
         if (OperatingSystem.IsWindows())
@@ -57,25 +83,8 @@ public sealed class FileSecureStore(string applicationName) : ISecureStore
         else
             Directory.CreateDirectory(_directory, OwnerOnlyDirectory);
 
-        var path = PathFor(key);
-        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
-
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows())
-            options.UnixCreateMode = OwnerOnlyFile;
-
-        try
-        {
-            await using (var stream = new FileStream(temporary, options))
-            await using (var writer = new StreamWriter(stream))
-                await writer.WriteAsync(value);
-
-            File.Move(temporary, path, overwrite: true);
-        }
-        finally
-        {
-            File.Delete(temporary);
-        }
+        var bytes = Encoding.UTF8.GetBytes(value);
+        await DesktopSecureStore.ReplaceFileAsync(PathFor(key), stream => stream.WriteAsync(bytes).AsTask(), OwnerOnlyFile);
     }
 
     public Task RemoveAsync(string key)
@@ -113,9 +122,8 @@ public sealed class WindowsProtectedSecureStore(string applicationName) : ISecur
     public async Task SetAsync(string key, string value)
     {
         Directory.CreateDirectory(_directory);
-        await File.WriteAllBytesAsync(
-            PathFor(key),
-            ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
+        var ciphertext = ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser);
+        await DesktopSecureStore.ReplaceFileAsync(PathFor(key), stream => stream.WriteAsync(ciphertext).AsTask());
     }
 
     public Task RemoveAsync(string key)

@@ -271,6 +271,34 @@ public class LoopbackAuthBrowserTests
     }
 
     [Fact]
+    public void Session_ByDefault_WaitsAsLongAsTheLongestHostedSignIn() =>
+        Assert.Equal(TimeSpan.FromMinutes(30), LoopbackAuthBrowser.DefaultTimeout);
+
+    [Fact]
+    public async Task Session_ARedirectAfterTheAppStoppedWaiting_IsToldTheSignInEnded()
+    {
+        var browser = new LoopbackAuthBrowser(_ => { }, TimeSpan.FromMilliseconds(100));
+        var session = await browser.BeginAsync();
+        var redirectUri = session.RedirectUri;
+        await Assert.ThrowsAsync<TimeoutException>(() => session.OpenAndWaitAsync(Authorize, "s"));
+
+        using var http = new HttpClient();
+        var late = await http.GetAsync(redirectUri + "?code=abc&state=s", TestContext.Current.CancellationToken);
+        var later = await http.GetAsync(redirectUri + "?code=abc&state=s", TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.Gone, late.StatusCode);
+        Assert.Equal(HttpStatusCode.Gone, later.StatusCode);
+        var html = await late.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains(WebUtility.HtmlEncode(ClientStrings.BrowserSignInEnded), html);
+        Assert.Contains(WebUtility.HtmlEncode(ClientStrings.BrowserStartAgain), html);
+
+        await session.DisposeAsync();
+
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => http.GetAsync(redirectUri + "?code=abc&state=s", TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task Sessions_UseDifferentPorts()
     {
         var browser = new LoopbackAuthBrowser(_ => { });
@@ -384,5 +412,28 @@ public class SecureStoreTests
         Assert.Equal("replaced", await new FileSecureStore(name).GetAsync("k"));
         Assert.Single(Directory.GetFiles(directory));
         Directory.Delete(Path.GetDirectoryName(directory)!, recursive: true);
+    }
+
+    [Fact]
+    public async Task ReplacingAFile_ThatFailsPartWay_LeavesTheOldValueWhole_AndNothingBehind()
+    {
+        var directory = Directory.CreateTempSubdirectory("bloop-tests-").FullName;
+        var path = Path.Combine(directory, "session");
+        await DesktopSecureStore.ReplaceFileAsync(path, stream => stream.WriteAsync("old value"u8.ToArray()).AsTask());
+
+        await Assert.ThrowsAsync<IOException>(() => DesktopSecureStore.ReplaceFileAsync(path, async stream =>
+        {
+            await stream.WriteAsync("half of the new"u8.ToArray());
+            throw new IOException("The disk went away");
+        }));
+
+        Assert.Equal("old value", await File.ReadAllTextAsync(path));
+        Assert.Equal([path], Directory.GetFiles(directory));
+
+        await DesktopSecureStore.ReplaceFileAsync(path, stream => stream.WriteAsync("new value"u8.ToArray()).AsTask());
+
+        Assert.Equal("new value", await File.ReadAllTextAsync(path));
+        Assert.Equal([path], Directory.GetFiles(directory));
+        Directory.Delete(directory, recursive: true);
     }
 }
