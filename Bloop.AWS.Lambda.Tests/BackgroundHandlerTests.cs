@@ -98,6 +98,8 @@ public class SensitiveDestructuringPolicyTests
 
     private sealed record Plain(string Name);
 
+    private sealed record ParameterMarked(string Name, [Sensitive] string Token);
+
     private static string Render(object value)
     {
         var output = new StringWriter();
@@ -120,6 +122,12 @@ public class SensitiveDestructuringPolicyTests
         Assert.Contains("dhiren@example.com", text);
         Assert.DoesNotContain("hunter2", text);
         Assert.Contains("***", text);
+    }
+
+    [Fact]
+    public void ParametersMarkedWithoutAPropertyTarget_AreMaskedToo()
+    {
+        Assert.DoesNotContain("token-value", Render(new ParameterMarked("widget", "token-value")));
     }
 
     [Fact]

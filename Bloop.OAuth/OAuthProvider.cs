@@ -14,6 +14,7 @@ public sealed record OAuthProvider
 
     public required string ClientId { get; init; }
 
+    [Sensitive]
     public required string ClientSecret { get; init; }
 
     // An issuer may contain {tenantid}, which is replaced with the token's own tid claim.

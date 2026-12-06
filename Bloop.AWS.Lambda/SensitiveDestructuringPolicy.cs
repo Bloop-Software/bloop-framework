@@ -9,8 +9,6 @@ namespace Bloop.AWS.Lambda;
 // Masks members marked [Sensitive] when an object is destructured into a log event.
 internal sealed class SensitiveDestructuringPolicy : IDestructuringPolicy
 {
-    private const string Mask = "***";
-
     private static readonly ConcurrentDictionary<Type, (PropertyInfo Property, bool IsSensitive)[]?> Cache = new();
 
     public bool TryDestructure(
@@ -28,7 +26,7 @@ internal sealed class SensitiveDestructuringPolicy : IDestructuringPolicy
             properties.Select(p => new LogEventProperty(
                 p.Property.Name,
                 p.IsSensitive
-                    ? new ScalarValue(Mask)
+                    ? new ScalarValue(SensitiveMembers.Mask)
                     : propertyValueFactory.CreatePropertyValue(p.Property.GetValue(value), destructureObjects: true))),
             value.GetType().Name);
         return true;
@@ -38,7 +36,7 @@ internal sealed class SensitiveDestructuringPolicy : IDestructuringPolicy
     {
         var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.CanRead && p.GetIndexParameters().Length == 0)
-            .Select(p => (p, p.IsDefined(typeof(SensitiveAttribute), inherit: true)))
+            .Select(p => (p, SensitiveMembers.IsSensitive(p)))
             .ToArray();
 
         return properties.Any(p => p.Item2) ? properties : null;

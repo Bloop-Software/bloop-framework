@@ -11,9 +11,9 @@ public sealed record AuthorizeRequest(
     IReadOnlyDictionary<string, string>? ExtraParameters = null);
 
 public sealed record OAuthTokens(
-    string AccessToken,
-    string? RefreshToken,
-    string? IdToken,
+    [property: Sensitive] string AccessToken,
+    [property: Sensitive] string? RefreshToken,
+    [property: Sensitive] string? IdToken,
     DateTimeOffset? ExpiresAt,
     string? Scope)
 {
