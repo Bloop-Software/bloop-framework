@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -9,7 +11,7 @@ namespace Bloop.Client.Desktop;
 // machine, as the pipe a later launch hands its arguments to is. A later launch finds
 // the copy that is running, hands it its arguments over a pipe only the same user can
 // open, and ends.
-public sealed class SingleInstance : IActivationSource, IDisposable
+public sealed partial class SingleInstance : IActivationSource, IDisposable
 {
     private const int MaxArguments = 32;
     private const int MaxArgumentBytes = 8 * 1024;
@@ -86,6 +88,10 @@ public sealed class SingleInstance : IActivationSource, IDisposable
         {
             await using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.Out, Options);
             await pipe.ConnectAsync(deadline.Token);
+
+            if (OperatingSystem.IsWindows())
+                LetTheRunningCopyComeForward(pipe);
+
             await pipe.WriteAsync(Encode(arguments), deadline.Token);
             await pipe.FlushAsync(deadline.Token);
             return true;
@@ -182,6 +188,23 @@ public sealed class SingleInstance : IActivationSource, IDisposable
             next?.Dispose();
         }
     }
+
+    // Windows only lets the app the user just launched take the foreground, so this
+    // launch passes that on to the running copy, which brings its window forward.
+    [SupportedOSPlatform("windows")]
+    private static void LetTheRunningCopyComeForward(NamedPipeClientStream pipe)
+    {
+        if (GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var processId))
+            AllowSetForegroundWindow(processId);
+    }
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint processId);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AllowSetForegroundWindow(uint processId);
 
     private void StartAccepting()
     {
