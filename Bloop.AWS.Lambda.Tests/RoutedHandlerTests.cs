@@ -379,6 +379,16 @@ public class RoutedHandlerTests
     }
 
     [Fact]
+    public void RouteKeys_AreWhatTheHandlerMaps_InTheFormTheGatewayUses()
+    {
+        var keys = new ItemsHandler().RouteKeys;
+
+        Assert.Contains("GET /items/{id}", keys);
+        Assert.Contains("POST /items", keys);
+        Assert.Equal(keys.Count, keys.Distinct().Count());
+    }
+
+    [Fact]
     public void UseServices_RouteMappedTwice_FailsAsTheHandlerStarts()
     {
         var services = new ServiceCollection().AddLogging().AddLambdaHostServices().BuildServiceProvider();

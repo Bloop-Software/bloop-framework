@@ -12,6 +12,9 @@ public sealed class RouteBuilder
 {
     private readonly List<Route> _routes = [];
 
+    // What is mapped, as API Gateway route keys such as "GET /sites/{siteId}".
+    public IReadOnlyList<string> Keys => [.. _routes.Select(r => $"{r.Method} {r.Template.Text}")];
+
     public RouteBuilder Map(string method, string template, Func<ApiRequest, Task<ApiResult>> handler)
     {
         var route = new Route(method.ToUpperInvariant(), RouteTemplate.Parse(template), handler);
