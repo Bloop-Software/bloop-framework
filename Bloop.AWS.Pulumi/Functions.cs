@@ -93,7 +93,7 @@ public static class Functions
             Bucket = bucket.Id,
             Key = "functions.zip",
             Source = new FileAsset(packagePath),
-        }, After(options, versioning));
+        }, Dependencies.After(options, versioning));
 
         return new FunctionPackage(bucket, package);
     }
@@ -154,7 +154,7 @@ public static class Functions
         var function = new Aws.Lambda.Function(
             definition.Name,
             functionArgs,
-            After(options, [role, .. grants, logGroup, args.Network.OutboundRoute]));
+            Dependencies.After(options, [role, .. grants, logGroup, args.Network.OutboundRoute]));
 
         var alias = definition.SnapStart
             ? new Aws.Lambda.Alias($"{definition.Name}-{AliasName}", new Aws.Lambda.AliasArgs
@@ -207,20 +207,6 @@ public static class Functions
             },
             Triggers = { (Input<object>)alias.FunctionVersion.Apply(version => (object)version) },
         });
-
-    // The caller's options plus further resources that must exist first.
-    private static CustomResourceOptions After(CustomResourceOptions? options, params Resource[] resources)
-    {
-        var merged = new CustomResourceOptions { Provider = options?.Provider };
-
-        if (options != null)
-            merged.DependsOn.AddRange(options.DependsOn);
-
-        foreach (var resource in resources)
-            merged.DependsOn.Add(resource);
-
-        return merged;
-    }
 
     private static (Aws.Iam.Role Role, IReadOnlyList<Resource> Grants) CreateRole(
         FunctionsArgs args, FunctionDefinition definition, CustomResourceOptions? options)
