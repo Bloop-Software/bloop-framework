@@ -30,6 +30,8 @@ public class GatewayEvent
 
     public GatewayRequestContext? RequestContext { get; set; }
 
+    // Still percent-encoded. rawPath is preferred: it is the path exactly as the caller
+    // sent it, which AWS's own adapters also treat as encoded.
     public string? ResolvedPath =>
         RawPath ?? Path ?? RequestContext?.Http?.Path;
 
@@ -48,18 +50,21 @@ public class GatewayEvent
     // stage name for any stage other than $default, and emulators serve an API under
     // /execute-api/{apiId}/{stage}. Only those two known prefixes are removed; anything
     // else in front of a route is part of the path and will not match.
+    //
+    // The path arrives percent-encoded, as the caller sent it. Each segment is decoded
+    // once, after splitting, so an encoded "/" stays inside its segment and an encoded
+    // "%" is not decoded a second time.
     public string[] ResolveRouteSegments()
     {
         var segments = (ResolvedPath ?? "/").Split('/', StringSplitOptions.RemoveEmptyEntries);
 
         if (segments.Length >= 3 && segments[0] == EmulatorPrefix)
-            return segments[3..];
+            segments = segments[3..];
+        else if (RequestContext?.Stage is { Length: > 0 } stage && stage != "$default"
+                 && segments.Length > 0 && segments[0] == stage)
+            segments = segments[1..];
 
-        var stage = RequestContext?.Stage;
-        if (!string.IsNullOrEmpty(stage) && stage != "$default" && segments.Length > 0 && segments[0] == stage)
-            return segments[1..];
-
-        return segments;
+        return Array.ConvertAll(segments, Uri.UnescapeDataString);
     }
 
     // HTTP API v2 lower-cases header names while v1 and emulators preserve the caller's casing.

@@ -3,6 +3,8 @@ using Bloop.AWS.Lambda.Routing;
 using Bloop.WebApi;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -75,9 +77,12 @@ public class LocalHostTests : IAsyncLifetime
         var notes = new NotesHandler();
         var configuration = new ConfigurationBuilder().Build();
 
+        // Kestrel rather than the test server, as self-hosted deployments run on it and the
+        // test server does not report the request target as sent.
         _host = await new HostBuilder()
             .ConfigureWebHost(web => web
-                .UseTestServer()
+                .UseKestrel()
+                .UseUrls("http://127.0.0.1:0")
                 .ConfigureServices(services => services
                     .AddRouting()
                     .AddLambdaHandler(notes, configuration)
@@ -89,10 +94,19 @@ public class LocalHostTests : IAsyncLifetime
                 }))
             .StartAsync();
 
-        _client = _host.GetTestClient();
+        var address = _host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!;
+        _client = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
+        {
+            BaseAddress = new Uri(address.Addresses.Single()),
+        };
     }
 
-    public async ValueTask DisposeAsync() => await _host.StopAsync();
+    public async ValueTask DisposeAsync()
+    {
+        _client.Dispose();
+        await _host.StopAsync();
+        _host.Dispose();
+    }
 
     [Fact]
     public async Task Get_PassesPathQueryAndHeaders_AndUsesTheHostsContainer()
@@ -117,6 +131,14 @@ public class LocalHostTests : IAsyncLifetime
         var json = await _client.GetFromJsonAsync<JsonElement>("/notes/50%2525");
 
         Assert.Equal("50%25", json.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task Get_EncodedSlash_StaysInsideItsSegment()
+    {
+        var json = await _client.GetFromJsonAsync<JsonElement>("/notes/a%2Fb%20c");
+
+        Assert.Equal("a/b c", json.GetProperty("id").GetString());
     }
 
     [Fact]

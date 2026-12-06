@@ -44,9 +44,9 @@ internal sealed class RouteTemplate
         return new RouteTemplate(template, segments);
     }
 
-    // Segments arrive already percent-decoded from the gateway, so they are compared and
-    // captured as they are. Decoding again here would let an encoded "%252e" slip past
-    // anything upstream that inspected the path.
+    // Segments arrive decoded exactly once by GatewayEvent.ResolveRouteSegments, so they
+    // are compared and captured as they are. Decoding again here would turn an encoded
+    // "%252e" into "." behind the back of anything that inspected the path.
     public bool TryMatch(string[] pathSegments, out Dictionary<string, string>? values)
     {
         values = null;

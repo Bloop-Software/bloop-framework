@@ -134,6 +134,18 @@ public class GatewayEventTests
     }
 
     [Fact]
+    public void ResolveRouteSegments_DecodesEachSegmentOnce_AfterSplitting()
+    {
+        var request = new GatewayEvent
+        {
+            RawPath = "/prod/notes/hello%20world/a%2Fb/50%2525",
+            RequestContext = new GatewayRequestContext { Stage = "prod" },
+        };
+
+        Assert.Equal(["notes", "hello world", "a/b", "50%25"], request.ResolveRouteSegments());
+    }
+
+    [Fact]
     public void ResolveRouteSegments_UnknownPrefix_IsKept()
     {
         var request = new GatewayEvent { RawPath = "/anything/tasks/7" };

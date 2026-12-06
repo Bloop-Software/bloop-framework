@@ -71,6 +71,9 @@ public class RoutedHandlerTests
             });
 
             routes.Delete("/items/{id}", _ => Task.FromResult(ApiResult.NoContent()));
+
+            routes.Get("/items/named/{name}", request =>
+                Task.FromResult(ApiResult.Ok(new { Name = request.Route("name") })));
         }
     }
 
@@ -235,6 +238,16 @@ public class RoutedHandlerTests
 
         Assert.Equal(200, emulated.StatusCode);
         Assert.Equal(200, (await Send(new ItemsHandler(), staged)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Handle_EncodedPath_IsDecodedOncePerSegment()
+    {
+        var named = await Send(new ItemsHandler(), Event("GET", "/items/named/a%2Fb%20c%2525"));
+        var literal = await Send(new ItemsHandler(), Event("GET", "/items/%68ealth"));
+
+        Assert.Equal("a/b c%25", Json(named).GetProperty("name").GetString());
+        Assert.Equal(200, literal.StatusCode);
     }
 
     [Fact]
