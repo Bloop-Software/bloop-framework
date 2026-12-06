@@ -12,6 +12,7 @@ public sealed class ApiRequest
     private const string SubjectClaim = "sub";
 
     private IReadOnlyDictionary<string, string>? _query;
+    private IReadOnlyDictionary<string, string>? _form;
     private ClaimsPrincipal? _principal;
 
     internal ApiRequest(
@@ -56,6 +57,12 @@ public sealed class ApiRequest
     public string? Header(string name) => Gateway.GetHeader(name);
 
     public T BindQuery<T>() => QueryBinder.Bind<T>(Query);
+
+    // The fields of an application/x-www-form-urlencoded body, as an HTML form posts them.
+    public IReadOnlyDictionary<string, string> Form => _form ??= ParsePairs(
+        Header("Content-Type")?.StartsWith("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) == true
+            ? Gateway.ResolvedBody
+            : null);
 
     public T ReadBody<T>()
     {
@@ -111,19 +118,28 @@ public sealed class ApiRequest
             foreach (var pair in Gateway.QueryStringParameters)
                 query[pair.Key] = pair.Value;
         }
-        else if (!string.IsNullOrEmpty(Gateway.RawQueryString))
+        else
         {
-            foreach (var pair in Gateway.RawQueryString.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var separator = pair.IndexOf('=');
-                var key = Decode(separator < 0 ? pair : pair[..separator]);
-                var value = separator < 0 ? "" : Decode(pair[(separator + 1)..]);
-
-                query[key] = query.TryGetValue(key, out var existing) ? $"{existing},{value}" : value;
-            }
+            return ParsePairs(Gateway.RawQueryString?.TrimStart('?'));
         }
 
         return query;
+    }
+
+    private static Dictionary<string, string> ParsePairs(string? encoded)
+    {
+        var pairs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var pair in (encoded ?? "").Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = pair.IndexOf('=');
+            var key = Decode(separator < 0 ? pair : pair[..separator]);
+            var value = separator < 0 ? "" : Decode(pair[(separator + 1)..]);
+
+            pairs[key] = pairs.TryGetValue(key, out var existing) ? $"{existing},{value}" : value;
+        }
+
+        return pairs;
     }
 
     private static string Decode(string value) => Uri.UnescapeDataString(value.Replace('+', ' '));
