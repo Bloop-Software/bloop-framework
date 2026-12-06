@@ -8,4 +8,8 @@
     <ProjectReference Include="..\Bloop.AWS.Lambda\Bloop.AWS.Lambda.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bloop.AWS.Lambda.Tests" />
+  </ItemGroup>
+
 </Project>
