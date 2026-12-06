@@ -327,6 +327,30 @@ public class RoutedHandlerTests
     }
 
     [Fact]
+    public async Task Handle_InvocationStartedWithLittleTimeLeft_IsStillCancelledBeforeTheDeadline()
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/items/slow"),
+            new TestLambdaContext { RemainingTime = TimeSpan.FromSeconds(1.5) });
+
+        Assert.Equal(503, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(30_000, 29_000)]
+    [InlineData(2_500, 1_500)]
+    [InlineData(2_000, 1_000)]
+    [InlineData(1_500, 750)]
+    [InlineData(400, 200)]
+    [InlineData(0, 0)]
+    [InlineData(-100, 0)]
+    public void TimeUntilCancelled_KeepsBackASecond_OrHalfOfAShortRemainder(int remainingMs, int expectedMs)
+    {
+        Assert.Equal(
+            TimeSpan.FromMilliseconds(expectedMs),
+            LambdaHost.TimeUntilCancelled(TimeSpan.FromMilliseconds(remainingMs)));
+    }
+
+    [Fact]
     public async Task HandleAsync_CallerCancels_IsCancelled()
     {
         using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));

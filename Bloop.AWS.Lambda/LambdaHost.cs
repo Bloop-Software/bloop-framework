@@ -94,8 +94,7 @@ public abstract class LambdaHost
             describeRequest?.Invoke(scope.ServiceProvider.GetRequiredService<RequestContext>());
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            if (context.RemainingTime > DeadlineMargin + DeadlineMargin)
-                deadline.CancelAfter(context.RemainingTime - DeadlineMargin);
+            deadline.CancelAfter(TimeUntilCancelled(context.RemainingTime));
 
             return await invocation(scope.ServiceProvider, deadline.Token);
         }
@@ -118,6 +117,14 @@ public abstract class LambdaHost
                 provider.Value.GetService<LambdaTelemetry>()?.Flush(context.RemainingTime - FlushMargin);
         }
     }
+
+    // A second is kept back to answer in, or half of what is left when that is less than
+    // two seconds, so even an invocation that starts short of time is cancelled before
+    // Lambda stops it.
+    internal static TimeSpan TimeUntilCancelled(TimeSpan remaining) =>
+        remaining > DeadlineMargin + DeadlineMargin ? remaining - DeadlineMargin
+        : remaining > TimeSpan.Zero ? remaining / 2
+        : TimeSpan.Zero;
 
     internal async ValueTask WarmUpForSnapshotAsync(CancellationToken cancellationToken)
     {
