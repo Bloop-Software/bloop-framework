@@ -13,6 +13,7 @@ namespace Bloop.AWS.Deploy;
 // ReservedConcurrency caps how many copies run at once, and with them the database
 // connections they hold. An account can only reserve what its concurrency quota leaves
 // above 100, which on a new account is nothing, so it is unset unless asked for.
+// Permissions are further actions this function alone may take.
 public sealed record FunctionDefinition(
     string Name,
     string Handler,
@@ -22,7 +23,10 @@ public sealed record FunctionDefinition(
     int TimeoutSeconds = 30,
     bool SnapStart = true,
     IReadOnlyList<Output<string>>? ReadableSecretArns = null,
-    int? ReservedConcurrency = null);
+    int? ReservedConcurrency = null,
+    IReadOnlyList<FunctionPermission>? Permissions = null);
+
+public sealed record FunctionPermission(string Action, Output<string> Resource);
 
 // PermissionsBoundaryArn names a policy that caps what any function role can be granted,
 // whatever is attached to it later. With it, the role that deploys can be allowed to
@@ -264,6 +268,19 @@ public static class Functions
                     {
                         new { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = arns },
                     },
+                })),
+            }, options));
+        }
+
+        if (definition.Permissions is { Count: > 0 } permissions)
+        {
+            grants.Add(new Aws.Iam.RolePolicy($"{definition.Name}-permissions", new Aws.Iam.RolePolicyArgs
+            {
+                Role = role.Name,
+                Policy = Output.All(permissions.Select(p => p.Resource)).Apply(resources => JsonSerializer.Serialize(new
+                {
+                    Version = "2012-10-17",
+                    Statement = permissions.Select((p, i) => new { Effect = "Allow", Action = p.Action, Resource = resources[i] }),
                 })),
             }, options));
         }
