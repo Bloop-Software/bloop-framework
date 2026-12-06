@@ -5,8 +5,10 @@ using System.Text;
 
 namespace Bloop.Client.Desktop;
 
-// One running copy of an app per user. A later launch finds the copy that is running,
-// hands it its arguments over a pipe only the same user can open, and ends.
+// One running copy of an app per user, across all of that user's sessions on the
+// machine, as the pipe a later launch hands its arguments to is. A later launch finds
+// the copy that is running, hands it its arguments over a pipe only the same user can
+// open, and ends.
 public sealed class SingleInstance : IActivationSource, IDisposable
 {
     private const int MaxArguments = 32;
@@ -21,25 +23,47 @@ public sealed class SingleInstance : IActivationSource, IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _gate = new();
     private readonly List<IReadOnlyList<string>> _waiting = [];
-    private readonly Task _accepting = Task.CompletedTask;
+    private Task _accepting = Task.CompletedTask;
     private Action<IReadOnlyList<string>>? _received;
 
     private SingleInstance(Mutex mutex, string pipeName, bool isFirst)
     {
         _mutex = mutex;
         _pipeName = pipeName;
-        IsFirst = isFirst;
 
         if (isFirst)
-            _accepting = AcceptAsync(_stop.Token);
+            StartAccepting();
     }
 
-    public bool IsFirst { get; }
+    public bool IsFirst { get; private set; }
 
     public static SingleInstance Claim(string name)
     {
-        var mutex = new Mutex(initiallyOwned: true, name, out var isFirst);
+        var scope = new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = false };
+        var mutex = new Mutex(initiallyOwned: true, name, scope, out var isFirst);
         return new SingleInstance(mutex, PipeNameFor(name), isFirst);
+    }
+
+    // A running copy that does not answer may be closing. Once it lets go, this copy
+    // takes its place and later launches reach this one. False when the running copy
+    // still holds on after the wait. Call it on the thread that will dispose this.
+    public bool TakeOver(TimeSpan wait)
+    {
+        if (IsFirst)
+            return true;
+
+        try
+        {
+            if (!_mutex.WaitOne(wait))
+                return false;
+        }
+        catch (AbandonedMutexException)
+        {
+            // The running copy ended without letting go, which hands it over all the same.
+        }
+
+        StartAccepting();
+        return true;
     }
 
     public void Listen(Action<IReadOnlyList<string>> received)
@@ -83,6 +107,18 @@ public sealed class SingleInstance : IActivationSource, IDisposable
         }
         catch (AggregateException)
         {
+        }
+
+        if (IsFirst)
+        {
+            try
+            {
+                _mutex.ReleaseMutex();
+            }
+            catch (ApplicationException)
+            {
+                // Disposed on another thread than the one holding it: the hold ends with that thread.
+            }
         }
 
         _mutex.Dispose();
@@ -145,6 +181,12 @@ public sealed class SingleInstance : IActivationSource, IDisposable
         {
             next?.Dispose();
         }
+    }
+
+    private void StartAccepting()
+    {
+        IsFirst = true;
+        _accepting = AcceptAsync(_stop.Token);
     }
 
     private NamedPipeServerStream OpenPipe() => new(

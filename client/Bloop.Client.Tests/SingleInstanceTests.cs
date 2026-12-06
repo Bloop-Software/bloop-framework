@@ -99,6 +99,38 @@ public class SingleInstanceTests
     }
 
     [Fact]
+    public async Task WhenTheRunningCopyLetsGo_ALaterLaunchTakesItsPlace()
+    {
+        var name = UniqueName();
+        using var claimed = new ManualResetEventSlim();
+        using var closing = new ManualResetEventSlim();
+        var owner = new Thread(() =>
+        {
+            using var running = SingleInstance.Claim(name);
+            claimed.Set();
+            closing.Wait();
+        });
+        owner.Start();
+        claimed.Wait(Patience);
+
+        using var later = SingleInstance.Claim(name);
+        Assert.False(later.IsFirst);
+        Assert.False(later.TakeOver(TimeSpan.FromMilliseconds(100)));
+
+        closing.Set();
+        Assert.True(later.TakeOver(Patience));
+        Assert.True(later.IsFirst);
+        owner.Join(Patience);
+
+        var (listener, received) = Expect(1);
+        later.Listen(listener);
+        using var next = SingleInstance.Claim(name);
+        Assert.False(next.IsFirst);
+        Assert.True(await next.ForwardAsync(["after the hand-over"], Patience));
+        Assert.Equal(["after the hand-over"], Assert.Single(await received.WaitAsync(Patience)));
+    }
+
+    [Fact]
     public async Task OnceTheRunningCopyHasGone_ForwardingGivesUp()
     {
         var name = UniqueName();
