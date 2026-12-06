@@ -179,6 +179,30 @@ public class MigrationTests : PostgresTestBase
         Assert.False(await context.TableExistsAsync("shop", "retired"));
     }
 
+    private async Task SetUpAsync(string sql)
+    {
+        await using var setup = new NpgsqlConnection(Database.ConnectionString);
+        await setup.OpenAsync();
+        await using var command = new NpgsqlCommand(sql, setup);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    [Fact]
+    public async Task DropTableIfExists_TableStillReferred_IsNotCascaded()
+    {
+        await SetUpAsync(
+            "CREATE SCHEMA shop; CREATE TABLE shop.parent (id int PRIMARY KEY); " +
+            "CREATE TABLE shop.child (parent_id int REFERENCES shop.parent (id))");
+
+        await using var context = Context();
+        await Assert.ThrowsAsync<PostgresException>(() => context.DropTableIfExistsAsync("shop", "parent"));
+        Assert.True(await context.TableExistsAsync("shop", "parent"));
+
+        await context.DropTableIfExistsAsync("shop", "child");
+        await context.DropTableIfExistsAsync("shop", "parent");
+        Assert.False(await context.TableExistsAsync("shop", "parent"));
+    }
+
     [Fact]
     public async Task EnsureOperations_RejectTablesOwnedElsewhereAndUnknownMembers()
     {

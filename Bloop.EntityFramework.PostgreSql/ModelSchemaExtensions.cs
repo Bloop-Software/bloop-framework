@@ -160,7 +160,8 @@ public static class ModelSchemaExtensions
                 context, [new DropColumnOperation { Schema = schema, Table = table, Name = columnName }], cancellationToken);
         }
 
-        // Removes a table the model no longer maps, with whatever still refers to it.
+        // Removes a table the model no longer maps. Nothing is cascaded: a table that still
+        // refers to it must be dropped first, or the drop fails.
         public async Task DropTableIfExistsAsync(string schema, string table, CancellationToken cancellationToken = default)
         {
             if (!await context.TableExistsAsync(schema, table, cancellationToken))
