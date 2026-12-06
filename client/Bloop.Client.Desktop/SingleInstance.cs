@@ -11,7 +11,7 @@ namespace Bloop.Client.Desktop;
 // One running copy of an app per user, across all of that user's sessions on the
 // machine, as the pipe a later launch hands its arguments to is. A later launch finds
 // the copy that is running, hands it its arguments over a pipe only the same user can
-// open, and ends once that copy has answered that it took them.
+// open, and ends once that copy has answered that the app acted on them.
 public sealed partial class SingleInstance : IActivationSource, IDisposable
 {
     private const int MaxArguments = 32;
@@ -19,9 +19,13 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
     private const PipeOptions Options = PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous;
     private const byte Taken = 1;
 
+    // How long the running copy gives a launch to send its arguments and the app to act
+    // on them. A launch waits a little longer for the answer, so it does not give up on
+    // arguments the app is about to act on and send them again.
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan ForwardTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan ForwardTimeout = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan TakeOverStep = TimeSpan.FromSeconds(1);
 
     private readonly Mutex _mutex;
@@ -30,7 +34,7 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
     private readonly Lock _gate = new();
     private readonly List<IReadOnlyList<string>> _waiting = [];
     private Task _accepting = Task.CompletedTask;
-    private Action<IReadOnlyList<string>>? _received;
+    private Func<IReadOnlyList<string>, Task>? _received;
 
     private SingleInstance(Mutex mutex, string pipeName, bool isFirst)
     {
@@ -98,13 +102,13 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
         return true;
     }
 
-    public void Listen(Action<IReadOnlyList<string>> received)
+    public void Listen(Func<IReadOnlyList<string>, Task> received)
     {
         lock (_gate)
         {
             _received = received;
             foreach (var arguments in _waiting)
-                received(arguments);
+                _ = received(arguments).ContinueWith(static task => task.Exception, TaskContinuationOptions.OnlyOnFaulted);
             _waiting.Clear();
         }
     }
@@ -120,7 +124,13 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
             var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, Options);
             await using (pipe.ConfigureAwait(false))
             {
-                await pipe.ConnectAsync(deadline.Token).ConfigureAwait(false);
+                // A copy that is running answers the connection at once; one that has
+                // stopped accepting never does, so this launch soon tries to take its place.
+                using (var connecting = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token))
+                {
+                    connecting.CancelAfter(ConnectTimeout);
+                    await pipe.ConnectAsync(connecting.Token).ConfigureAwait(false);
+                }
 
                 if (OperatingSystem.IsWindows())
                     LetTheRunningCopyComeForward(pipe);
@@ -274,7 +284,7 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
                 reading.CancelAfter(ReadTimeout);
 
                 if (await ReadAsync(pipe, reading.Token).ConfigureAwait(false) is not { } arguments
-                    || !Deliver(arguments))
+                    || !await DeliverAsync(arguments, reading.Token).ConfigureAwait(false))
                     return;
 
                 await pipe.WriteAsync(new[] { Taken }, reading.Token).ConfigureAwait(false);
@@ -287,19 +297,31 @@ public sealed partial class SingleInstance : IActivationSource, IDisposable
         }
     }
 
-    private bool Deliver(IReadOnlyList<string> arguments)
+    private async Task<bool> DeliverAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
+        Func<IReadOnlyList<string>, Task> received;
         lock (_gate)
         {
             if (_stop.IsCancellationRequested)
                 return false;
 
-            if (_received is { } received)
-                received(arguments);
-            else
+            if (_received == null)
+            {
                 _waiting.Add(arguments);
+                return true;
+            }
 
+            received = _received;
+        }
+
+        try
+        {
+            await received(arguments).WaitAsync(cancellationToken).ConfigureAwait(false);
             return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
         }
     }
 

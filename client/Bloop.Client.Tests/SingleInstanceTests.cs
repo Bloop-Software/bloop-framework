@@ -10,7 +10,7 @@ public class SingleInstanceTests
 
     private static string UniqueName() => $"bloop-tests-{Guid.NewGuid():N}";
 
-    private static (Action<IReadOnlyList<string>> Listener, Task<List<IReadOnlyList<string>>> Received) Expect(int count)
+    private static (Func<IReadOnlyList<string>, Task> Listener, Task<List<IReadOnlyList<string>>> Received) Expect(int count)
     {
         var received = new List<IReadOnlyList<string>>();
         var done = new TaskCompletionSource<List<IReadOnlyList<string>>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -23,6 +23,8 @@ public class SingleInstanceTests
                 if (received.Count == count)
                     done.TrySetResult(received);
             }
+
+            return Task.CompletedTask;
         }, done.Task);
     }
 
@@ -165,6 +167,34 @@ public class SingleInstanceTests
         Assert.True(running.ShouldRun(["first"], Patience));
         Assert.False(later.ShouldRun(["later"], Patience));
         Assert.Equal(["later"], Assert.Single(await received.WaitAsync(Patience)));
+    }
+
+    [Fact]
+    public async Task TheRunningCopyAnswers_OnlyOnceTheAppHasActed()
+    {
+        var name = UniqueName();
+        using var running = SingleInstance.Claim(name);
+        var acted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        running.Listen(_ => acted.Task);
+        using var later = SingleInstance.Claim(name);
+
+        var forwarding = later.ForwardAsync(["link"], Patience);
+        await Task.Delay(TimeSpan.FromMilliseconds(300), TestContext.Current.CancellationToken);
+        Assert.False(forwarding.IsCompleted);
+
+        acted.SetResult();
+        Assert.True(await forwarding.WaitAsync(Patience, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task AnAppThatFailsToAct_IsNotAHandOver()
+    {
+        var name = UniqueName();
+        using var running = SingleInstance.Claim(name);
+        running.Listen(_ => Task.FromException(new InvalidOperationException("The window has gone")));
+        using var later = SingleInstance.Claim(name);
+
+        Assert.False(await later.ForwardAsync(["link"], Patience));
     }
 
     [Fact]

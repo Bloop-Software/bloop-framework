@@ -74,9 +74,10 @@ public interface IClipboardWriter
 // as a link the operating system opened with the app, to the copy already running.
 public interface IActivationSource
 {
-    // Called on a background thread. Arguments that arrived before Listen are handed
-    // over at once.
-    void Listen(Action<IReadOnlyList<string>> received);
+    // Called on a background thread. The task ends once the app has acted on the
+    // arguments, and only then is the launch told they were taken. Arguments that
+    // arrived before Listen are handed over at once.
+    void Listen(Func<IReadOnlyList<string>, Task> received);
 }
 
 public sealed class InMemorySecureStore : ISecureStore
