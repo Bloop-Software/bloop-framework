@@ -336,6 +336,23 @@ public class SharedConnectionTests : PostgresTestBase
     }
 
     [Fact]
+    public async Task UnitOfWork_WithRetryingTurnedOn_StillCommits()
+    {
+        await using var shop = new ShopDbContext(new DbContextOptionsBuilder<ShopDbContext>()
+            .UseNpgsql(Database.ConnectionString, npgsql => npgsql.EnableRetryOnFailure()).Options);
+        var unit = new UnitOfWork(shop);
+
+        await unit.ExecuteAsync(() =>
+        {
+            shop.Orders.Add(NewOrder("UOW-4"));
+            return Task.CompletedTask;
+        });
+
+        await using var check = Context();
+        Assert.Equal("UOW-4", (await check.Orders.SingleAsync()).Reference);
+    }
+
+    [Fact]
     public async Task ReadOnlyContext_RefusesBulkWritesAndRawCommands()
     {
         await using var provider = BuildProvider();

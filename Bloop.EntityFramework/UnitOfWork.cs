@@ -62,21 +62,29 @@ public sealed class UnitOfWork : IUnitOfWork
             if (!_contexts[0].Database.IsRelational())
                 return await RunAndSaveAsync(work, cancellationToken);
 
-            await using var transaction = await _contexts[0].Database.BeginTransactionAsync(cancellationToken);
-            try
-            {
-                foreach (var context in _contexts.Skip(1))
-                    await context.Database.UseTransactionAsync(transaction.GetDbTransaction(), cancellationToken);
+            // Inside the provider's execution strategy, so a deployment that turns on
+            // retrying runs the whole unit again, the work included, rather than refusing
+            // a transaction it began itself.
+            return await _contexts[0].Database.CreateExecutionStrategy().ExecuteAsync(
+                async ct =>
+                {
+                    await using var transaction = await _contexts[0].Database.BeginTransactionAsync(ct);
+                    try
+                    {
+                        foreach (var context in _contexts.Skip(1))
+                            await context.Database.UseTransactionAsync(transaction.GetDbTransaction(), ct);
 
-                var result = await RunAndSaveAsync(work, cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-                return result;
-            }
-            finally
-            {
-                foreach (var context in _contexts.Skip(1))
-                    await context.Database.UseTransactionAsync(null, CancellationToken.None);
-            }
+                        var result = await RunAndSaveAsync(work, ct);
+                        await transaction.CommitAsync(ct);
+                        return result;
+                    }
+                    finally
+                    {
+                        foreach (var context in _contexts.Skip(1))
+                            await context.Database.UseTransactionAsync(null, CancellationToken.None);
+                    }
+                },
+                cancellationToken);
         }
         finally
         {
