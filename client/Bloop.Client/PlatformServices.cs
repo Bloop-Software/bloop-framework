@@ -64,6 +64,12 @@ public interface IDeviceInfo
     string DeviceName { get; }
 }
 
+// Implemented by the UI layer, which owns the window the clipboard belongs to.
+public interface IClipboardWriter
+{
+    Task SetTextAsync(string text);
+}
+
 public sealed class InMemorySecureStore : ISecureStore
 {
     private readonly Dictionary<string, string> _values = [];
