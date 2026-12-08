@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.TestHost" />
+    <PackageReference Include="NSubstitute" />
     <PackageReference Include="Serilog.Sinks.TextWriter" />
     <PackageReference Include="xunit.v3" />
   </ItemGroup>
@@ -19,6 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Bloop.AWS.Lambda\Bloop.AWS.Lambda.csproj" />
     <ProjectReference Include="..\Bloop.AWS.Lambda.LocalHost\Bloop.AWS.Lambda.LocalHost.csproj" />
+    <ProjectReference Include="..\Bloop.AWS.Sqs\Bloop.AWS.Sqs.csproj" />
   </ItemGroup>
 
 </Project>

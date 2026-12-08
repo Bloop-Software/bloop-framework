@@ -66,13 +66,15 @@ public class ApiClientBaseTests
     [Fact]
     public async Task ErrorResponse_ThrowsApiExceptionWithServerDetail()
     {
-        var handler = new RecordingHandler(_ => Json(HttpStatusCode.Conflict, """{"detail":"Already exists"}"""));
+        var handler = new RecordingHandler(_ =>
+            Json(HttpStatusCode.Conflict, """{"detail":"Already exists","code":"widget_exists"}"""));
         var api = new WidgetApi(new HttpClient(handler), new ApiEndpoint { BaseAddress = new Uri("https://host.example/") });
 
         var ex = await Assert.ThrowsAsync<ApiException>(() => api.CreateAsync(new Widget("Cog", 5)));
 
         Assert.Equal(HttpStatusCode.Conflict, ex.StatusCode);
         Assert.Equal("Already exists", ex.Message);
+        Assert.Equal("widget_exists", ex.Code);
     }
 
     [Fact]
@@ -88,6 +90,24 @@ public class ApiClientBaseTests
 
         Assert.Equal(HttpStatusCode.BadGateway, ex.StatusCode);
         Assert.Contains("502", ex.Message);
+        Assert.Equal(ApiErrorCodes.ServerError, ex.Code);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, """{"detail":"Already exists"}""", "Already exists", null)]
+    [InlineData(HttpStatusCode.Conflict, """{"code":"widget_exists"}""", "409", "widget_exists")]
+    [InlineData(HttpStatusCode.TooManyRequests, "[]", "429", ApiErrorCodes.TooManyRequests)]
+    [InlineData(HttpStatusCode.NotFound, "{}", "404", ApiErrorCodes.NotFound)]
+    public async Task ErrorResponse_IncompleteError_KeepsWhatTheServerSaid_AndFillsInTheRest(
+        HttpStatusCode status, string body, string expectedDetail, string? expectedCode)
+    {
+        var handler = new RecordingHandler(_ => Json(status, body));
+        var api = new WidgetApi(new HttpClient(handler), new ApiEndpoint { BaseAddress = new Uri("https://host.example/") });
+
+        var ex = await Assert.ThrowsAsync<ApiException>(() => api.DeleteAsync());
+
+        Assert.Contains(expectedDetail, ex.Message);
+        Assert.Equal(expectedCode, ex.Code);
     }
 
     [Fact]
@@ -123,6 +143,7 @@ public class ApiClientBaseTests
         var ex = await Assert.ThrowsAsync<ApiException>(() => api.GetWidgetAsync());
 
         Assert.Contains("could not be read", ex.Message);
+        Assert.Equal(ApiErrorCodes.InvalidResponse, ex.Code);
     }
 
     // An unknown name and a known one the runtime has switched off fail differently.
@@ -185,7 +206,9 @@ public class LoopbackAuthBrowserTests
         Assert.Equal("abc 123", result["code"]);
         Assert.Equal("xyz", result["STATE"]);
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
-        Assert.DoesNotContain("signed in", await page.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+        var html = await page.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Contains(WebUtility.HtmlEncode(ClientStrings.BrowserReturnToApp), html);
+        Assert.DoesNotContain("signed in", html, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -246,6 +269,10 @@ public class LoopbackAuthBrowserTests
 
         await Assert.ThrowsAsync<TimeoutException>(() => session.OpenAndWaitAsync(Authorize, "s"));
     }
+
+    [Fact]
+    public void Session_ByDefault_WaitsAsLongAsTheLongestHostedSignIn() =>
+        Assert.Equal(TimeSpan.FromMinutes(30), LoopbackAuthBrowser.DefaultTimeout);
 
     [Fact]
     public async Task Sessions_UseDifferentPorts()
@@ -361,5 +388,28 @@ public class SecureStoreTests
         Assert.Equal("replaced", await new FileSecureStore(name).GetAsync("k"));
         Assert.Single(Directory.GetFiles(directory));
         Directory.Delete(Path.GetDirectoryName(directory)!, recursive: true);
+    }
+
+    [Fact]
+    public async Task ReplacingAFile_ThatFailsPartWay_LeavesTheOldValueWhole_AndNothingBehind()
+    {
+        var directory = Directory.CreateTempSubdirectory("bloop-tests-").FullName;
+        var path = Path.Combine(directory, "session");
+        await DesktopSecureStore.ReplaceFileAsync(path, stream => stream.WriteAsync("old value"u8.ToArray()).AsTask());
+
+        await Assert.ThrowsAsync<IOException>(() => DesktopSecureStore.ReplaceFileAsync(path, async stream =>
+        {
+            await stream.WriteAsync("half of the new"u8.ToArray());
+            throw new IOException("The disk went away");
+        }));
+
+        Assert.Equal("old value", await File.ReadAllTextAsync(path));
+        Assert.Equal([path], Directory.GetFiles(directory));
+
+        await DesktopSecureStore.ReplaceFileAsync(path, stream => stream.WriteAsync("new value"u8.ToArray()).AsTask());
+
+        Assert.Equal("new value", await File.ReadAllTextAsync(path));
+        Assert.Equal([path], Directory.GetFiles(directory));
+        Directory.Delete(directory, recursive: true);
     }
 }

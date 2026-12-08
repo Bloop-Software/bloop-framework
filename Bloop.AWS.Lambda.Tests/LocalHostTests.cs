@@ -3,6 +3,8 @@ using Bloop.AWS.Lambda.Routing;
 using Bloop.WebApi;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -75,9 +77,12 @@ public class LocalHostTests : IAsyncLifetime
         var notes = new NotesHandler();
         var configuration = new ConfigurationBuilder().Build();
 
+        // Kestrel rather than the test server, as self-hosted deployments run on it and the
+        // test server reports neither the request target as sent nor a body size limit.
         _host = await new HostBuilder()
             .ConfigureWebHost(web => web
-                .UseTestServer()
+                .UseKestrel()
+                .UseUrls("http://127.0.0.1:0")
                 .ConfigureServices(services => services
                     .AddRouting()
                     .AddLambdaHandler(notes, configuration)
@@ -89,10 +94,19 @@ public class LocalHostTests : IAsyncLifetime
                 }))
             .StartAsync();
 
-        _client = _host.GetTestClient();
+        var address = _host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!;
+        _client = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
+        {
+            BaseAddress = new Uri(address.Addresses.Single()),
+        };
     }
 
-    public async ValueTask DisposeAsync() => await _host.StopAsync();
+    public async ValueTask DisposeAsync()
+    {
+        _client.Dispose();
+        await _host.StopAsync();
+        _host.Dispose();
+    }
 
     [Fact]
     public async Task Get_PassesPathQueryAndHeaders_AndUsesTheHostsContainer()
@@ -117,6 +131,14 @@ public class LocalHostTests : IAsyncLifetime
         var json = await _client.GetFromJsonAsync<JsonElement>("/notes/50%2525");
 
         Assert.Equal("50%25", json.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task Get_EncodedSlash_StaysInsideItsSegment()
+    {
+        var json = await _client.GetFromJsonAsync<JsonElement>("/notes/a%2Fb%20c");
+
+        Assert.Equal("a/b c", json.GetProperty("id").GetString());
     }
 
     [Fact]
@@ -155,6 +177,48 @@ public class LocalHostTests : IAsyncLifetime
 
         Assert.True(json.GetProperty("isBase64Encoded").GetBoolean());
         Assert.Equal(bytes.Length, json.GetProperty("bytes").GetInt32());
+    }
+
+    [Fact]
+    public async Task Post_BodyLargerThanLambdaAccepts_IsRefusedWith413()
+    {
+        var content = new ByteArrayContent(new byte[LambdaHostingExtensions.MaxRequestBodySize + 1]);
+        content.Headers.ContentType = new("application/octet-stream");
+        // Refused on its declared length, so the answer arrives before the body is sent.
+        var request = new HttpRequestMessage(HttpMethod.Post, "/notes/upload") { Content = content };
+        request.Headers.ExpectContinue = true;
+
+        var response = await _client.SendAsync(request);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+        Assert.Equal("The request body is too large", json.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task Post_ChunkedBodyLargerThanLambdaAccepts_IsRefusedWith413()
+    {
+        var content = new StreamContent(new MemoryStream(new byte[LambdaHostingExtensions.MaxRequestBodySize + 1]));
+        content.Headers.ContentType = new("application/octet-stream");
+        var request = new HttpRequestMessage(HttpMethod.Post, "/notes/upload") { Content = content };
+        request.Headers.TransferEncodingChunked = true;
+
+        var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Post_BodyAtTheLimit_IsAccepted()
+    {
+        var content = new ByteArrayContent(new byte[LambdaHostingExtensions.MaxRequestBodySize]);
+        content.Headers.ContentType = new("application/octet-stream");
+
+        var response = await _client.PostAsync("/notes/upload", content);
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(LambdaHostingExtensions.MaxRequestBodySize, json.GetProperty("bytes").GetInt64());
     }
 
     [Fact]

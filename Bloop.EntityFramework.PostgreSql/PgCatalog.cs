@@ -19,6 +19,8 @@ internal sealed class PgCatalog : DbContext
 
     public DbSet<CatalogIndex> Indexes => Set<CatalogIndex>();
 
+    public DbSet<CatalogKeyColumn> KeyColumns => Set<CatalogKeyColumn>();
+
     public static async Task<PgCatalog> ForAsync(DbContext context, CancellationToken cancellationToken)
     {
         var catalog = new PgCatalog(new DbContextOptionsBuilder<PgCatalog>()
@@ -56,6 +58,17 @@ internal sealed class PgCatalog : DbContext
             entity.Property(e => e.Schema).HasColumnName("table_schema");
             entity.Property(e => e.Table).HasColumnName("table_name");
             entity.Property(e => e.Name).HasColumnName("constraint_name");
+            entity.Property(e => e.Type).HasColumnName("constraint_type");
+        });
+
+        modelBuilder.Entity<CatalogKeyColumn>(entity =>
+        {
+            entity.HasNoKey().ToView("key_column_usage", "information_schema");
+            entity.Property(e => e.Schema).HasColumnName("table_schema");
+            entity.Property(e => e.Table).HasColumnName("table_name");
+            entity.Property(e => e.Constraint).HasColumnName("constraint_name");
+            entity.Property(e => e.Column).HasColumnName("column_name");
+            entity.Property(e => e.Position).HasColumnName("ordinal_position");
         });
 
         modelBuilder.Entity<CatalogIndex>(entity =>
@@ -85,11 +98,28 @@ internal sealed class CatalogColumn
 
 internal sealed class CatalogConstraint
 {
+    public const string PrimaryKey = "PRIMARY KEY";
+
     public string Schema { get; set; } = null!;
 
     public string Table { get; set; } = null!;
 
     public string Name { get; set; } = null!;
+
+    public string Type { get; set; } = null!;
+}
+
+internal sealed class CatalogKeyColumn
+{
+    public string Schema { get; set; } = null!;
+
+    public string Table { get; set; } = null!;
+
+    public string Constraint { get; set; } = null!;
+
+    public string Column { get; set; } = null!;
+
+    public int Position { get; set; }
 }
 
 internal sealed class CatalogIndex

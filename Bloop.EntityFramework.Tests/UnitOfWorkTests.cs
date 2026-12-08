@@ -98,6 +98,70 @@ public class UnitOfWorkTests
     }
 
     [Fact]
+    public async Task AfterCommit_RunsOnceTheOutermostUnitHasSaved_InOrder()
+    {
+        await using var context = new NotesContext(Options(_first).Options);
+        var unit = new UnitOfWork(context);
+        var seen = new List<string>();
+
+        await unit.ExecuteAsync(async () =>
+        {
+            context.Notes.Add(new Note { Text = "a" });
+            unit.AfterCommit(async _ =>
+            {
+                await using var check = new NotesContext(Options(_first).Options);
+                seen.Add($"saved {await check.Notes.CountAsync()}");
+            });
+
+            await unit.ExecuteAsync(() =>
+            {
+                unit.AfterCommit(_ =>
+                {
+                    seen.Add("inner");
+                    return Task.CompletedTask;
+                });
+                return Task.CompletedTask;
+            });
+
+            Assert.Empty(seen);
+        });
+
+        Assert.Equal(["saved 1", "inner"], seen);
+
+        await unit.ExecuteAsync(() => Task.CompletedTask);
+        Assert.Equal(2, seen.Count);
+    }
+
+    [Fact]
+    public async Task AfterCommit_DoesNotRun_WhenTheWorkFails()
+    {
+        await using var context = new NotesContext(Options(_first).Options);
+        var unit = new UnitOfWork(context);
+        var ran = false;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => unit.ExecuteAsync(() =>
+        {
+            unit.AfterCommit(_ =>
+            {
+                ran = true;
+                return Task.CompletedTask;
+            });
+            throw new InvalidOperationException("failed");
+        }));
+        await unit.ExecuteAsync(() => Task.CompletedTask);
+
+        Assert.False(ran);
+    }
+
+    [Fact]
+    public async Task AfterCommit_OutsideAUnit_IsRefused()
+    {
+        await using var context = new NotesContext(Options(_first).Options);
+
+        Assert.Throws<InvalidOperationException>(() => new UnitOfWork(context).AfterCommit(_ => Task.CompletedTask));
+    }
+
+    [Fact]
     public void Constructor_WithoutContexts_Throws()
     {
         Assert.Throws<ArgumentException>(() => new UnitOfWork());

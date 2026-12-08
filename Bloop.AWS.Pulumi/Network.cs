@@ -146,7 +146,7 @@ public static class Network
             AllocationId = address.Id,
             SubnetId = publicSubnet.Id,
             Tags = Name(args, "nat"),
-        }, DependsOn(options, [internetGateway]));
+        }, Dependencies.After(options, internetGateway));
 
         return new Aws.Ec2.Route("private-internet-route", new Aws.Ec2.RouteArgs
         {
@@ -167,7 +167,7 @@ public static class Network
         // image is only what a new instance starts from. In its 512 MB, dnf is killed for
         // lack of memory unless it can swap. What it runs at start only runs on its first
         // start, so a change to that replaces it.
-        var instanceOptions = DependsOn(options, wayOut);
+        var instanceOptions = Dependencies.After(options, wayOut);
         if (args.NatImageId == null)
             instanceOptions.IgnoreChanges.Add("ami");
 
@@ -247,10 +247,4 @@ public static class Network
 
     private static InputMap<string> Name(NetworkArgs args, string suffix) =>
         new() { ["Name"] = $"{args.Prefix}-{suffix}" };
-
-    private static CustomResourceOptions DependsOn(CustomResourceOptions? options, Resource[] resources) => new()
-    {
-        Provider = options?.Provider,
-        DependsOn = resources,
-    };
 }

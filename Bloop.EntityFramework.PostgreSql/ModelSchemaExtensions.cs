@@ -129,6 +129,9 @@ public static class ModelSchemaExtensions
             await ExecuteAsync(context, [index], cancellationToken);
         }
 
+        // Adds the model's primary key to a table that has none. A table already keyed on
+        // the same columns is left alone whatever its key is called, as an older database
+        // may carry PostgreSQL's default name; a key on other columns is an error.
         public async Task EnsurePrimaryKeyAsync<TEntity>(CancellationToken cancellationToken = default)
             where TEntity : class
         {
@@ -138,11 +141,27 @@ public static class ModelSchemaExtensions
                 ?? throw new InvalidOperationException($"Entity type '{typeof(TEntity).Name}' has no primary key");
 
             await using var catalog = await PgCatalog.ForAsync(context, cancellationToken);
-            if (await catalog.Constraints.AnyAsync(
-                    c => c.Schema == schema && c.Table == table && c.Name == primaryKey.Name, cancellationToken))
-                return;
+            var existing = await catalog.Constraints
+                .Where(c => c.Schema == schema && c.Table == table && c.Type == CatalogConstraint.PrimaryKey)
+                .Select(c => c.Name)
+                .FirstOrDefaultAsync(cancellationToken);
 
-            await ExecuteAsync(context, [primaryKey], cancellationToken);
+            if (existing == null)
+            {
+                await ExecuteAsync(context, [primaryKey], cancellationToken);
+                return;
+            }
+
+            var columns = await catalog.KeyColumns
+                .Where(k => k.Schema == schema && k.Table == table && k.Constraint == existing)
+                .OrderBy(k => k.Position)
+                .Select(k => k.Column)
+                .ToListAsync(cancellationToken);
+
+            if (!columns.ToHashSet().SetEquals(primaryKey.Columns))
+                throw new InvalidOperationException(
+                    $"Table '{schema}.{table}' already has primary key '{existing}' on ({string.Join(", ", columns)}), " +
+                    $"but the model keys it on ({string.Join(", ", primaryKey.Columns)})");
         }
 
         // Removes a column that the model no longer maps, by its database name.
@@ -158,6 +177,16 @@ public static class ModelSchemaExtensions
 
             await ExecuteAsync(
                 context, [new DropColumnOperation { Schema = schema, Table = table, Name = columnName }], cancellationToken);
+        }
+
+        // Removes a table the model no longer maps. Nothing is cascaded: a table that still
+        // refers to it must be dropped first, or the drop fails.
+        public async Task DropTableIfExistsAsync(string schema, string table, CancellationToken cancellationToken = default)
+        {
+            if (!await context.TableExistsAsync(schema, table, cancellationToken))
+                return;
+
+            await ExecuteAsync(context, [new DropTableOperation { Schema = schema, Name = table }], cancellationToken);
         }
 
         public async Task<bool> TableExistsAsync(string schema, string table, CancellationToken cancellationToken = default)

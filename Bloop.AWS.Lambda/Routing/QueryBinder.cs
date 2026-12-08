@@ -13,7 +13,10 @@ internal static class QueryBinder
 
     private static readonly NullabilityInfoContext Nullability = new();
 
-    public static T Bind<T>(IReadOnlyDictionary<string, string> query)
+    // Items, where given, are each list parameter's values already split apart; otherwise
+    // a list is split on the commas in its value.
+    public static T Bind<T>(
+        IReadOnlyDictionary<string, string> query, IReadOnlyDictionary<string, List<string>>? items = null)
     {
         var constructor = typeof(T).GetConstructors()
             .OrderByDescending(c => c.GetParameters().Length)
@@ -29,7 +32,7 @@ internal static class QueryBinder
             var name = parameter.Name!;
 
             if (query.TryGetValue(name, out var raw) && !string.IsNullOrEmpty(raw))
-                arguments[i] = Convert(raw, parameter.ParameterType, name);
+                arguments[i] = Convert(raw, items?.GetValueOrDefault(name), parameter.ParameterType, name);
             else if (parameter.HasDefaultValue)
                 arguments[i] = parameter.DefaultValue;
             else if (IsNullable(parameter))
@@ -53,12 +56,12 @@ internal static class QueryBinder
             return Nullability.Create(parameter).WriteState == NullabilityState.Nullable;
     }
 
-    private static object Convert(string raw, Type type, string name)
+    private static object Convert(string raw, IReadOnlyList<string>? items, Type type, string name)
     {
         var elementType = GetElementType(type);
         if (elementType != null)
         {
-            var parts = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var parts = (items ?? raw.Split(',')).Select(item => item.Trim()).Where(item => item.Length > 0).ToArray();
             var array = Array.CreateInstance(elementType, parts.Length);
             for (var i = 0; i < parts.Length; i++)
                 array.SetValue(ConvertScalar(parts[i], elementType, name), i);
@@ -97,12 +100,21 @@ internal static class QueryBinder
             throw Invalid(name);
         }
 
-        // DateTime.Parse would convert a UTC instant to local time; keep it in UTC.
+        // Parsed as they are, a value without an offset would be read in the machine's own
+        // time zone, so it would bind differently on Lambda and on a developer's machine.
+        // It is read as UTC instead, and a DateTime is kept in UTC.
         if (target == typeof(DateTime))
         {
             if (DateTime.TryParse(raw, CultureInfo.InvariantCulture,
                     DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var dateTime))
                 return dateTime;
+            throw Invalid(name);
+        }
+
+        if (target == typeof(DateTimeOffset))
+        {
+            if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var instant))
+                return instant;
             throw Invalid(name);
         }
 

@@ -11,7 +11,8 @@ public sealed class ApiRequest
     private const string BearerScheme = "Bearer ";
     private const string SubjectClaim = "sub";
 
-    private IReadOnlyDictionary<string, string>? _query;
+    private (Dictionary<string, string> Values, Dictionary<string, List<string>> Items)? _query;
+    private IReadOnlyDictionary<string, string>? _form;
     private ClaimsPrincipal? _principal;
 
     internal ApiRequest(
@@ -41,7 +42,9 @@ public sealed class ApiRequest
 
     public IReadOnlyDictionary<string, string> RouteValues { get; }
 
-    public IReadOnlyDictionary<string, string> Query => _query ??= ReadQuery();
+    // Each parameter's value, decoded. A parameter given more than once has its values
+    // joined with commas.
+    public IReadOnlyDictionary<string, string> Query => (_query ??= ReadQuery()).Values;
 
     public string Route(string name) =>
         RouteValues.TryGetValue(name, out var value)
@@ -55,7 +58,13 @@ public sealed class ApiRequest
 
     public string? Header(string name) => Gateway.GetHeader(name);
 
-    public T BindQuery<T>() => QueryBinder.Bind<T>(Query);
+    public T BindQuery<T>() => QueryBinder.Bind<T>(Query, (_query ??= ReadQuery()).Items);
+
+    // The fields of an application/x-www-form-urlencoded body, as an HTML form posts them.
+    public IReadOnlyDictionary<string, string> Form => _form ??= ParsePairs(
+        Header("Content-Type")?.StartsWith("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) == true
+            ? Gateway.ResolvedBody
+            : null);
 
     public T ReadBody<T>()
     {
@@ -102,28 +111,48 @@ public sealed class ApiRequest
             : throw new WebApiException(HttpStatusCode.Unauthorized, "Invalid token");
     }
 
-    private IReadOnlyDictionary<string, string> ReadQuery()
+    // Items are the separate values of a list parameter, split on the commas the caller
+    // wrote. Only the raw query string can tell those from an encoded comma inside a value,
+    // so the gateway's decoded parameters are used only when it is missing, as in v1 events.
+    private (Dictionary<string, string> Values, Dictionary<string, List<string>> Items) ReadQuery()
     {
-        var query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var items = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 
-        if (Gateway.QueryStringParameters != null)
+        if (Gateway.RawQueryString != null || Gateway.QueryStringParameters == null)
+            return (ParsePairs(Gateway.RawQueryString?.TrimStart('?'), items), items);
+
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in Gateway.QueryStringParameters)
         {
-            foreach (var pair in Gateway.QueryStringParameters)
-                query[pair.Key] = pair.Value;
+            values[pair.Key] = pair.Value;
+            items[pair.Key] = [.. pair.Value.Split(',')];
         }
-        else if (!string.IsNullOrEmpty(Gateway.RawQueryString))
-        {
-            foreach (var pair in Gateway.RawQueryString.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var separator = pair.IndexOf('=');
-                var key = Decode(separator < 0 ? pair : pair[..separator]);
-                var value = separator < 0 ? "" : Decode(pair[(separator + 1)..]);
 
-                query[key] = query.TryGetValue(key, out var existing) ? $"{existing},{value}" : value;
+        return (values, items);
+    }
+
+    private static Dictionary<string, string> ParsePairs(string? encoded, Dictionary<string, List<string>>? items = null)
+    {
+        var pairs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var pair in (encoded ?? "").Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = pair.IndexOf('=');
+            var key = Decode(separator < 0 ? pair : pair[..separator]);
+            var encodedValue = separator < 0 ? "" : pair[(separator + 1)..];
+            var value = Decode(encodedValue);
+
+            pairs[key] = pairs.TryGetValue(key, out var existing) ? $"{existing},{value}" : value;
+
+            if (items != null)
+            {
+                if (!items.TryGetValue(key, out var list))
+                    items[key] = list = [];
+                list.AddRange(encodedValue.Split(',').Select(Decode));
             }
         }
 
-        return query;
+        return pairs;
     }
 
     private static string Decode(string value) => Uri.UnescapeDataString(value.Replace('+', ' '));

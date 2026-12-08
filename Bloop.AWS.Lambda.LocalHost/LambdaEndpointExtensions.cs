@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using System.Net;
 using System.Text;
 
 namespace Bloop.AWS.Lambda.LocalHost;
@@ -18,6 +19,10 @@ namespace Bloop.AWS.Lambda.LocalHost;
 public static class LambdaHostingExtensions
 {
     private static readonly string[] TextContentTypes = ["text/", "application/json", "application/xml", "application/x-www-form-urlencoded"];
+
+    // Lambda refuses a synchronous invocation whose request is larger than this, so the
+    // host refuses it too rather than accept locally what would fail in AWS.
+    public const long MaxRequestBodySize = 6 * 1024 * 1024;
 
     extension(IServiceCollection services)
     {
@@ -54,11 +59,25 @@ public static class LambdaHostingExtensions
 
     private static async Task InvokeAsync(HttpContext httpContext, string functionName, RoutedHandler handler)
     {
+        var bodyLimit = httpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (bodyLimit is { IsReadOnly: false })
+            bodyLimit.MaxRequestBodySize = MaxRequestBodySize;
+
+        GatewayEvent request;
+        try
+        {
+            request = await ToGatewayEventAsync(httpContext);
+        }
+        catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            await WriteAsync(httpContext, GatewayResponses.Error(HttpStatusCode.RequestEntityTooLarge, "The request body is too large"));
+            return;
+        }
+
         var logger = httpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger(functionName);
         var lambdaContext = new LocalLambdaContext(functionName, httpContext.TraceIdentifier, logger);
 
-        var response = await handler.HandleAsync(
-            await ToGatewayEventAsync(httpContext), lambdaContext, httpContext.RequestAborted);
+        var response = await handler.HandleAsync(request, lambdaContext, httpContext.RequestAborted);
 
         await WriteAsync(httpContext, response);
     }
@@ -85,9 +104,7 @@ public static class LambdaHostingExtensions
         var request = httpContext.Request;
         var (body, isBase64) = await ReadBodyAsync(httpContext);
 
-        // ASP.NET has already percent-decoded the path, which is also how API Gateway
-        // presents it.
-        var path = request.PathBase.Add(request.Path).Value ?? "/";
+        var path = RawPath(httpContext);
 
         return new GatewayEvent
         {
@@ -112,6 +129,25 @@ public static class LambdaHostingExtensions
                 },
             },
         };
+    }
+
+    // API Gateway hands over the path still percent-encoded, and the handler decodes each
+    // segment itself. ASP.NET's own path is already decoded, all but "%2F", which leaves
+    // an encoded "/" indistinguishable from an encoded "%2F"; the request target as sent
+    // is passed instead. A server that does not report it, such as the test server, gets
+    // its decoded path encoded again in full, so nothing is ever decoded twice.
+    private static string RawPath(HttpContext httpContext)
+    {
+        var target = httpContext.Features.Get<IHttpRequestFeature>()?.RawTarget;
+        if (!string.IsNullOrEmpty(target) && target[0] == '/')
+        {
+            var query = target.IndexOf('?');
+            return query < 0 ? target : target[..query];
+        }
+
+        var request = httpContext.Request;
+        var path = request.PathBase.Add(request.Path).Value ?? "";
+        return "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(Uri.EscapeDataString));
     }
 
     // Content-Length is absent on chunked and HTTP/2 requests, so whether a body exists is

@@ -48,7 +48,17 @@ public abstract class LambdaHost
 
     public virtual void ConfigureServices(IServiceCollection services, IConfiguration configuration) { }
 
-    public void UseServices(IServiceProvider services) => _hostServices = services;
+    public void UseServices(IServiceProvider services)
+    {
+        _hostServices = services;
+        Prepare();
+    }
+
+    // Checks what the handler kind can check before its first invocation, once it is
+    // given or builds its services.
+    private protected virtual void Prepare()
+    {
+    }
 
     protected IServiceProvider RootServices =>
         _hostServices
@@ -84,8 +94,7 @@ public abstract class LambdaHost
             describeRequest?.Invoke(scope.ServiceProvider.GetRequiredService<RequestContext>());
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            if (context.RemainingTime > DeadlineMargin + DeadlineMargin)
-                deadline.CancelAfter(context.RemainingTime - DeadlineMargin);
+            deadline.CancelAfter(TimeUntilCancelled(context.RemainingTime));
 
             return await invocation(scope.ServiceProvider, deadline.Token);
         }
@@ -108,6 +117,14 @@ public abstract class LambdaHost
                 provider.Value.GetService<LambdaTelemetry>()?.Flush(context.RemainingTime - FlushMargin);
         }
     }
+
+    // A second is kept back to answer in, or half of what is left when that is less than
+    // two seconds, so even an invocation that starts short of time is cancelled before
+    // Lambda stops it.
+    internal static TimeSpan TimeUntilCancelled(TimeSpan remaining) =>
+        remaining > DeadlineMargin + DeadlineMargin ? remaining - DeadlineMargin
+        : remaining > TimeSpan.Zero ? remaining / 2
+        : TimeSpan.Zero;
 
     internal async ValueTask WarmUpForSnapshotAsync(CancellationToken cancellationToken)
     {
@@ -150,6 +167,8 @@ public abstract class LambdaHost
 
     private ServiceProvider BuildOwnedProvider()
     {
+        Prepare();
+
         var configuration = new ConfigurationBuilder().AddEnvironmentVariables().AddSecretsManager().Build();
 
         var services = new ServiceCollection();

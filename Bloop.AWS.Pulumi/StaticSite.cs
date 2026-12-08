@@ -1,0 +1,211 @@
+using Pulumi;
+using System.Text;
+using System.Text.Json;
+using Aws = Pulumi.Aws;
+
+namespace Bloop.AWS.Deploy;
+
+public sealed record SiteFile(string Key, Input<string> Content, string ContentType);
+
+// Rewrites maps a path prefix to the file served for every path under it, such as
+// "/invite/" to "/invite.html" for a page that reads the rest of the path itself.
+public sealed record StaticSiteArgs(
+    string Prefix,
+    string Name,
+    string DomainName,
+    Input<string> ZoneId,
+    IReadOnlyList<SiteFile> Files,
+    IReadOnlyDictionary<string, string>? Rewrites = null);
+
+public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3.Bucket Bucket)
+{
+    // CloudFront's managed policies: cache by path alone, and add the usual security headers.
+    public const string CachingOptimizedPolicyId = "658327ea-f89d-4fab-a63d-7e88639e58f6";
+    public const string SecurityHeadersPolicyId = "67f7725c-6f97-4210-82d7-5512b31e9d03";
+
+    // CloudFront only takes certificates from this region.
+    public const string CertificateRegion = "us-east-1";
+
+    // Files in a private bucket, served over HTTPS on a domain in a Route 53 zone. Only
+    // the distribution can read the bucket.
+    public static StaticSite Create(StaticSiteArgs args, CustomResourceOptions? options = null)
+    {
+        var name = args.Name;
+
+        var bucket = new Aws.S3.Bucket($"{name}-site", new Aws.S3.BucketArgs
+        {
+            BucketPrefix = $"{args.Prefix}-{name}-",
+            ForceDestroy = true,
+        }, options);
+
+        var privateAccess = new Aws.S3.BucketPublicAccessBlock($"{name}-site-private", new Aws.S3.BucketPublicAccessBlockArgs
+        {
+            Bucket = bucket.Id,
+            BlockPublicAcls = true,
+            BlockPublicPolicy = true,
+            IgnorePublicAcls = true,
+            RestrictPublicBuckets = true,
+        }, options);
+
+        foreach (var file in args.Files)
+        {
+            new Aws.S3.BucketObjectv2($"{name}-site-{Slug(file.Key)}", new Aws.S3.BucketObjectv2Args
+            {
+                Bucket = bucket.Id,
+                Key = file.Key.TrimStart('/'),
+                Content = file.Content,
+                ContentType = file.ContentType,
+                CacheControl = "max-age=300",
+            }, options);
+        }
+
+        var certificate = new Aws.Acm.Certificate($"{name}-certificate", new Aws.Acm.CertificateArgs
+        {
+            Region = CertificateRegion,
+            DomainName = args.DomainName,
+            ValidationMethod = "DNS",
+        }, options);
+
+        var validationRecord = new Aws.Route53.Record($"{name}-certificate-validation", new Aws.Route53.RecordArgs
+        {
+            ZoneId = args.ZoneId,
+            Name = certificate.DomainValidationOptions.Apply(o => o[0].ResourceRecordName!),
+            Type = certificate.DomainValidationOptions.Apply(o => o[0].ResourceRecordType!),
+            Records = { certificate.DomainValidationOptions.Apply(o => o[0].ResourceRecordValue!) },
+            Ttl = 300,
+            AllowOverwrite = true,
+        }, options);
+
+        var validation = new Aws.Acm.CertificateValidation($"{name}-certificate-issued", new Aws.Acm.CertificateValidationArgs
+        {
+            Region = CertificateRegion,
+            CertificateArn = certificate.Arn,
+            ValidationRecordFqdns = { validationRecord.Fqdn },
+        }, options);
+
+        var access = new Aws.CloudFront.OriginAccessControl($"{name}-site-access", new Aws.CloudFront.OriginAccessControlArgs
+        {
+            Name = $"{args.Prefix}-{name}",
+            OriginAccessControlOriginType = "s3",
+            SigningBehavior = "always",
+            SigningProtocol = "sigv4",
+        }, options);
+
+        var behaviour = new Aws.CloudFront.Inputs.DistributionDefaultCacheBehaviorArgs
+        {
+            TargetOriginId = "site",
+            ViewerProtocolPolicy = "redirect-to-https",
+            AllowedMethods = { "GET", "HEAD" },
+            CachedMethods = { "GET", "HEAD" },
+            CachePolicyId = CachingOptimizedPolicyId,
+            ResponseHeadersPolicyId = SecurityHeadersPolicyId,
+            Compress = true,
+        };
+
+        if (args.Rewrites is { Count: > 0 } rewrites)
+        {
+            var rewrite = new Aws.CloudFront.Function($"{name}-rewrites", new Aws.CloudFront.FunctionArgs
+            {
+                Name = $"{args.Prefix}-{name}-rewrites",
+                Runtime = "cloudfront-js-2.0",
+                Code = RewriteCode(rewrites),
+                Publish = true,
+            }, options);
+
+            behaviour.FunctionAssociations.Add(new Aws.CloudFront.Inputs.DistributionDefaultCacheBehaviorFunctionAssociationArgs
+            {
+                EventType = "viewer-request",
+                FunctionArn = rewrite.Arn,
+            });
+        }
+
+        var distribution = new Aws.CloudFront.Distribution($"{name}-site", new Aws.CloudFront.DistributionArgs
+        {
+            Enabled = true,
+            IsIpv6Enabled = true,
+            Aliases = { args.DomainName },
+            DefaultRootObject = "index.html",
+            PriceClass = "PriceClass_100",
+            HttpVersion = "http2and3",
+            Origins =
+            {
+                new Aws.CloudFront.Inputs.DistributionOriginArgs
+                {
+                    OriginId = "site",
+                    DomainName = bucket.BucketRegionalDomainName,
+                    OriginAccessControlId = access.Id,
+                },
+            },
+            DefaultCacheBehavior = behaviour,
+            Restrictions = new Aws.CloudFront.Inputs.DistributionRestrictionsArgs
+            {
+                GeoRestriction = new Aws.CloudFront.Inputs.DistributionRestrictionsGeoRestrictionArgs { RestrictionType = "none" },
+            },
+            ViewerCertificate = new Aws.CloudFront.Inputs.DistributionViewerCertificateArgs
+            {
+                AcmCertificateArn = validation.CertificateArn,
+                SslSupportMethod = "sni-only",
+                MinimumProtocolVersion = "TLSv1.2_2021",
+            },
+        }, options);
+
+        new Aws.S3.BucketPolicy($"{name}-site-policy", new Aws.S3.BucketPolicyArgs
+        {
+            Bucket = bucket.Id,
+            Policy = Output.Tuple(bucket.Arn, distribution.Arn).Apply(t => ReadPolicy(t.Item1, t.Item2)),
+        }, Dependencies.After(options, privateAccess));
+
+        foreach (var type in new[] { "A", "AAAA" })
+        {
+            new Aws.Route53.Record($"{name}-site-{type.ToLowerInvariant()}", new Aws.Route53.RecordArgs
+            {
+                ZoneId = args.ZoneId,
+                Name = args.DomainName,
+                Type = type,
+                Aliases =
+                {
+                    new Aws.Route53.Inputs.RecordAliasArgs
+                    {
+                        Name = distribution.DomainName,
+                        ZoneId = distribution.HostedZoneId,
+                        EvaluateTargetHealth = false,
+                    },
+                },
+            }, options);
+        }
+
+        return new StaticSite(distribution, bucket);
+    }
+
+    public static string ReadPolicy(string bucketArn, string distributionArn) => JsonSerializer.Serialize(new
+    {
+        Version = "2012-10-17",
+        Statement = new[]
+        {
+            new
+            {
+                Effect = "Allow",
+                Principal = new { Service = "cloudfront.amazonaws.com" },
+                Action = "s3:GetObject",
+                Resource = $"{bucketArn}/*",
+                Condition = new { StringEquals = new Dictionary<string, string> { ["AWS:SourceArn"] = distributionArn } },
+            },
+        },
+    });
+
+    // Longest prefix first, so a narrower rule wins over a wider one.
+    public static string RewriteCode(IReadOnlyDictionary<string, string> rewrites)
+    {
+        var code = new StringBuilder("function handler(event) {\n  var request = event.request;\n");
+        foreach (var (prefix, target) in rewrites.OrderByDescending(r => r.Key.Length))
+        {
+            code.Append($"  if (request.uri.startsWith({JsonSerializer.Serialize(prefix)})) {{ ")
+                .Append($"request.uri = {JsonSerializer.Serialize(target)}; return request; }}\n");
+        }
+
+        return code.Append("  return request;\n}\n").ToString();
+    }
+
+    private static string Slug(string key) =>
+        new string(key.Trim('/').Select(c => char.IsAsciiLetterOrDigit(c) ? char.ToLowerInvariant(c) : '-').ToArray());
+}

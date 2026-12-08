@@ -163,6 +163,76 @@ public class MigrationTests : PostgresTestBase
     }
 
     [Fact]
+    public async Task DropTableIfExists_RemovesATableTheModelNoLongerMaps_AndIsRepeatable()
+    {
+        await using (var setup = new NpgsqlConnection(Database.ConnectionString))
+        {
+            await setup.OpenAsync();
+            await using var command = new NpgsqlCommand("CREATE SCHEMA shop; CREATE TABLE shop.retired (id int)", setup);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using var context = Context();
+        await context.DropTableIfExistsAsync("shop", "retired");
+        await context.DropTableIfExistsAsync("shop", "retired");
+
+        Assert.False(await context.TableExistsAsync("shop", "retired"));
+    }
+
+    private async Task SetUpAsync(string sql)
+    {
+        await using var setup = new NpgsqlConnection(Database.ConnectionString);
+        await setup.OpenAsync();
+        await using var command = new NpgsqlCommand(sql, setup);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    [Fact]
+    public async Task DropTableIfExists_TableStillReferred_IsNotCascaded()
+    {
+        await SetUpAsync(
+            "CREATE SCHEMA shop; CREATE TABLE shop.parent (id int PRIMARY KEY); " +
+            "CREATE TABLE shop.child (parent_id int REFERENCES shop.parent (id))");
+
+        await using var context = Context();
+        await Assert.ThrowsAsync<PostgresException>(() => context.DropTableIfExistsAsync("shop", "parent"));
+        Assert.True(await context.TableExistsAsync("shop", "parent"));
+
+        await context.DropTableIfExistsAsync("shop", "child");
+        await context.DropTableIfExistsAsync("shop", "parent");
+        Assert.False(await context.TableExistsAsync("shop", "parent"));
+    }
+
+    [Fact]
+    public async Task EnsurePrimaryKey_TableKeyedOnTheSameColumnsUnderAnotherName_IsLeftAlone()
+    {
+        await SetUpAsync(
+            "CREATE SCHEMA shop; CREATE TABLE shop.\"order\" (id uuid NOT NULL, owner_id uuid NOT NULL, " +
+            "reference varchar(40) NOT NULL, CONSTRAINT legacy_order_id PRIMARY KEY (id))");
+
+        await using var context = Context();
+        await context.EnsurePrimaryKeyAsync<Order>();
+        await context.EnsurePrimaryKeyAsync<Order>();
+
+        Assert.True(await context.ConstraintExistsAsync("shop", "order", "legacy_order_id"));
+        Assert.False(await context.ConstraintExistsAsync("shop", "order", "order_pkey"));
+    }
+
+    [Fact]
+    public async Task EnsurePrimaryKey_TableKeyedOnOtherColumns_IsAnError()
+    {
+        await SetUpAsync(
+            "CREATE SCHEMA shop; CREATE TABLE shop.\"order\" (id uuid NOT NULL, owner_id uuid NOT NULL, " +
+            "reference varchar(40) NOT NULL, CONSTRAINT order_by_reference PRIMARY KEY (reference))");
+
+        await using var context = Context();
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => context.EnsurePrimaryKeyAsync<Order>());
+
+        Assert.Contains("'order_by_reference' on (reference)", ex.Message);
+        Assert.Contains("keys it on (id)", ex.Message);
+    }
+
+    [Fact]
     public async Task EnsureOperations_RejectTablesOwnedElsewhereAndUnknownMembers()
     {
         await using var context = Context();
@@ -263,6 +333,43 @@ public class SharedConnectionTests : PostgresTestBase
             return Task.CompletedTask;
         });
         Assert.Equal("UOW-3", (await check.Orders.SingleAsync()).Reference);
+    }
+
+    [Fact]
+    public async Task UnitOfWork_WithRetryingTurnedOn_IsRefusedBeforeAnyWorkRuns()
+    {
+        await using var shop = new ShopDbContext(new DbContextOptionsBuilder<ShopDbContext>()
+            .UseNpgsql(Database.ConnectionString, npgsql => npgsql.EnableRetryOnFailure()).Options);
+        var unit = new UnitOfWork(shop);
+        var ran = false;
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => unit.ExecuteAsync(() =>
+        {
+            ran = true;
+            return Task.CompletedTask;
+        }));
+
+        Assert.Contains("cannot be retried", refused.Message);
+        Assert.False(ran);
+        Assert.False(unit.IsActive);
+    }
+
+    [Fact]
+    public async Task UnitOfWork_WhoseCommitFails_ForgetsWhatItSaved()
+    {
+        await using var shop = Context();
+        var unit = new UnitOfWork(shop);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => unit.ExecuteAsync(async () =>
+        {
+            shop.Orders.Add(NewOrder("UOW-5"));
+            await shop.SaveChangesAsync();
+            await shop.Database.CurrentTransaction!.RollbackAsync();
+        }));
+
+        Assert.Empty(shop.ChangeTracker.Entries());
+        await using var check = Context();
+        Assert.False(await check.Orders.AnyAsync(o => o.Reference == "UOW-5"));
     }
 
     [Fact]

@@ -12,9 +12,19 @@ public sealed class RouteBuilder
 {
     private readonly List<Route> _routes = [];
 
+    // What is mapped, as API Gateway route keys such as "GET /sites/{siteId}".
+    public IReadOnlyList<string> Keys => [.. _routes.Select(r => $"{r.Method} {r.Template.Text}")];
+
     public RouteBuilder Map(string method, string template, Func<ApiRequest, Task<ApiResult>> handler)
     {
-        _routes.Add(new Route(method.ToUpperInvariant(), RouteTemplate.Parse(template), handler));
+        var route = new Route(method.ToUpperInvariant(), RouteTemplate.Parse(template), handler);
+
+        var mapped = _routes.FirstOrDefault(r => r.Method == route.Method && r.Template.Shape == route.Template.Shape);
+        if (mapped != null)
+            throw new InvalidOperationException(
+                $"Route '{route.Method} {template}' is already mapped as '{mapped.Method} {mapped.Template.Text}'");
+
+        _routes.Add(route);
         return this;
     }
 
@@ -58,7 +68,7 @@ public sealed class RouteBuilder
             if (!route.Method.Equals(method, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            if (best == null || route.Template.LiteralCount > best.Template.LiteralCount)
+            if (best == null || route.Template.IsMoreSpecificThan(best.Template))
             {
                 best = route;
                 bestValues = values;

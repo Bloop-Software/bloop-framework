@@ -9,8 +9,12 @@ namespace Bloop.Client.Desktop;
 // when the browser is redirected back to that port.
 public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpan? timeout = null) : IAuthBrowser
 {
+    // As long as the longest hosted sign-in, an emailed code's 30 minutes, so the server
+    // gives up on a flow before the app does and never sends the browser to a closed port.
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(30);
+
     private readonly Action<Uri> _openBrowser = openBrowser ?? OpenInDefaultBrowser;
-    private readonly TimeSpan _timeout = timeout ?? TimeSpan.FromMinutes(5);
+    private readonly TimeSpan _timeout = timeout ?? DefaultTimeout;
 
     public Task<IAuthBrowserSession> BeginAsync(CancellationToken cancellationToken = default)
     {
@@ -55,12 +59,9 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
     private sealed class Session(
         HttpListener listener, string redirectUri, Action<Uri> openBrowser, TimeSpan timeout) : IAuthBrowserSession
     {
-        private const string PageStart =
-            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Sign-in</title>" +
+        private const string PageStyle =
             "<style>body{font-family:system-ui,sans-serif;margin:15vh auto;max-width:28rem;text-align:center;color:#222}" +
-            "@media(prefers-color-scheme:dark){body{background:#1c1c1e;color:#eee}}</style></head><body><h2>";
-
-        private const string PageEnd = "</h2><p>You can close this window.</p></body></html>";
+            "@media(prefers-color-scheme:dark){body{background:#1c1c1e;color:#eee}}</style>";
 
         public string RedirectUri => redirectUri;
 
@@ -74,13 +75,17 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
 
             while (true)
             {
+                var accepting = listener.GetContextAsync();
                 HttpListenerContext context;
                 try
                 {
-                    context = await listener.GetContextAsync().WaitAsync(timeoutSource.Token);
+                    context = await accepting.WaitAsync(timeoutSource.Token);
                 }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException)
                 {
+                    if (cancellationToken.IsCancellationRequested)
+                        throw;
+
                     throw new TimeoutException("Sign-in was not completed in the browser in time");
                 }
 
@@ -104,28 +109,36 @@ public sealed class LoopbackAuthBrowser(Action<Uri>? openBrowser = null, TimeSpa
             }
         }
 
+        private static Task RespondAsync(HttpListenerContext context, bool isAnswer) => isAnswer
+            ? RespondAsync(context, HttpStatusCode.OK, Page(ClientStrings.BrowserReturnToApp, ClientStrings.BrowserCloseWindow))
+            : RespondAsync(context, HttpStatusCode.BadRequest, page: null);
+
         // The browser may already have gone; that must not lose the answer just received.
-        private static async Task RespondAsync(HttpListenerContext context, bool isAnswer)
+        private static async Task RespondAsync(HttpListenerContext context, HttpStatusCode status, string? page)
         {
             try
             {
-                if (!isAnswer)
+                context.Response.StatusCode = (int)status;
+
+                if (page != null)
                 {
-                    context.Response.StatusCode = (int)HttpStatusCode.BadRequest;
-                    context.Response.Close();
-                    return;
+                    var body = Encoding.UTF8.GetBytes(page);
+                    context.Response.ContentType = "text/html; charset=utf-8";
+                    context.Response.ContentLength64 = body.Length;
+                    await context.Response.OutputStream.WriteAsync(body);
                 }
 
-                var body = Encoding.UTF8.GetBytes(PageStart + "Return to the app to continue" + PageEnd);
-                context.Response.ContentType = "text/html; charset=utf-8";
-                context.Response.ContentLength64 = body.Length;
-                await context.Response.OutputStream.WriteAsync(body);
                 context.Response.Close();
             }
             catch (Exception ex) when (ex is HttpListenerException or IOException or ObjectDisposedException)
             {
             }
         }
+
+        private static string Page(string heading, string text) =>
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + WebUtility.HtmlEncode(ClientStrings.BrowserPageTitle) +
+            "</title>" + PageStyle + "</head><body><h2>" + WebUtility.HtmlEncode(heading) +
+            "</h2><p>" + WebUtility.HtmlEncode(text) + "</p></body></html>";
 
         public ValueTask DisposeAsync()
         {

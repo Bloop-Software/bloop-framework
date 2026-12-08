@@ -13,6 +13,8 @@ namespace Bloop.AWS.Deploy;
 // ReservedConcurrency caps how many copies run at once, and with them the database
 // connections they hold. An account can only reserve what its concurrency quota leaves
 // above 100, which on a new account is nothing, so it is unset unless asked for.
+// Permissions are further actions this function alone may take. Queue makes the function
+// the consumer of a queue.
 public sealed record FunctionDefinition(
     string Name,
     string Handler,
@@ -22,7 +24,11 @@ public sealed record FunctionDefinition(
     int TimeoutSeconds = 30,
     bool SnapStart = true,
     IReadOnlyList<Output<string>>? ReadableSecretArns = null,
-    int? ReservedConcurrency = null);
+    int? ReservedConcurrency = null,
+    IReadOnlyList<FunctionPermission>? Permissions = null,
+    QueueSource? Queue = null);
+
+public sealed record FunctionPermission(string Action, Output<string> Resource);
 
 // PermissionsBoundaryArn names a policy that caps what any function role can be granted,
 // whatever is attached to it later. With it, the role that deploys can be allowed to
@@ -89,7 +95,7 @@ public static class Functions
             Bucket = bucket.Id,
             Key = "functions.zip",
             Source = new FileAsset(packagePath),
-        }, After(options, versioning));
+        }, Dependencies.After(options, versioning));
 
         return new FunctionPackage(bucket, package);
     }
@@ -104,6 +110,10 @@ public static class Functions
         CustomResourceOptions? options = null)
     {
         var functionName = $"{args.Prefix}-{definition.Name}";
+
+        if (definition.Queue is { } queue)
+            definition = definition with { Permissions = [.. definition.Permissions ?? [], .. Queues.ConsumerPermissions(queue.QueueArn)] };
+
         var (role, grants) = CreateRole(args, definition, options);
 
         var logGroup = new Aws.CloudWatch.LogGroup($"{definition.Name}-logs", new Aws.CloudWatch.LogGroupArgs
@@ -150,7 +160,7 @@ public static class Functions
         var function = new Aws.Lambda.Function(
             definition.Name,
             functionArgs,
-            After(options, [role, .. grants, logGroup, args.Network.OutboundRoute]));
+            Dependencies.After(options, [role, .. grants, logGroup, args.Network.OutboundRoute]));
 
         var alias = definition.SnapStart
             ? new Aws.Lambda.Alias($"{definition.Name}-{AliasName}", new Aws.Lambda.AliasArgs
@@ -168,6 +178,9 @@ public static class Functions
 
         if (definition.Schedule != null && args.EnableSchedules)
             CreateSchedule(functionName, deployed, options);
+
+        if (definition.Queue != null)
+            CreateQueueSource(deployed, options);
 
         return deployed;
     }
@@ -203,20 +216,6 @@ public static class Functions
             },
             Triggers = { (Input<object>)alias.FunctionVersion.Apply(version => (object)version) },
         });
-
-    // The caller's options plus further resources that must exist first.
-    private static CustomResourceOptions After(CustomResourceOptions? options, params Resource[] resources)
-    {
-        var merged = new CustomResourceOptions { Provider = options?.Provider };
-
-        if (options != null)
-            merged.DependsOn.AddRange(options.DependsOn);
-
-        foreach (var resource in resources)
-            merged.DependsOn.Add(resource);
-
-        return merged;
-    }
 
     private static (Aws.Iam.Role Role, IReadOnlyList<Resource> Grants) CreateRole(
         FunctionsArgs args, FunctionDefinition definition, CustomResourceOptions? options)
@@ -268,7 +267,39 @@ public static class Functions
             }, options));
         }
 
+        if (definition.Permissions is { Count: > 0 } permissions)
+        {
+            grants.Add(new Aws.Iam.RolePolicy($"{definition.Name}-permissions", new Aws.Iam.RolePolicyArgs
+            {
+                Role = role.Name,
+                Policy = Output.All(permissions.Select(p => p.Resource)).Apply(resources => JsonSerializer.Serialize(new
+                {
+                    Version = "2012-10-17",
+                    Statement = permissions.Select((p, i) => new { Effect = "Allow", Action = p.Action, Resource = resources[i] }),
+                })),
+            }, options));
+        }
+
         return (role, grants);
+    }
+
+    // Failures are reported message by message, so one bad message in a batch does not
+    // send the others round again.
+    private static void CreateQueueSource(DeployedFunction deployed, CustomResourceOptions? options)
+    {
+        var queue = deployed.Definition.Queue!;
+
+        new Aws.Lambda.EventSourceMapping($"{deployed.Definition.Name}-queue-source", new Aws.Lambda.EventSourceMappingArgs
+        {
+            EventSourceArn = queue.QueueArn,
+            FunctionName = deployed.InvokeArn,
+            BatchSize = queue.BatchSize,
+            FunctionResponseTypes = { "ReportBatchItemFailures" },
+            ScalingConfig = new Aws.Lambda.Inputs.EventSourceMappingScalingConfigArgs
+            {
+                MaximumConcurrency = queue.MaximumConcurrency,
+            },
+        }, options);
     }
 
     private static void CreateSchedule(string functionName, DeployedFunction deployed, CustomResourceOptions? options)

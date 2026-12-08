@@ -8,4 +8,8 @@
     <ProjectReference Include="..\Bloop\Bloop.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bloop.OAuth.Tests" />
+  </ItemGroup>
+
 </Project>

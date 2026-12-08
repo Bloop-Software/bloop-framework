@@ -15,7 +15,7 @@ public class RoutedHandlerTests
 {
     private sealed record CreateItem(string Name, int Quantity);
 
-    private sealed record ItemQuery(int Page = 1, string? Tag = null);
+    private sealed record ItemQuery(int Page = 1, string? Tag = null, string[]? Labels = null);
 
     private sealed class Marker(string value)
     {
@@ -32,7 +32,7 @@ public class RoutedHandlerTests
             routes.Get("/items", request =>
             {
                 var query = request.BindQuery<ItemQuery>();
-                return Task.FromResult(ApiResult.Ok(new { query.Page, query.Tag }));
+                return Task.FromResult(ApiResult.Ok(new { query.Page, query.Tag, query.Labels }));
             });
 
             routes.Get("/items/{id}", request =>
@@ -61,6 +61,9 @@ public class RoutedHandlerTests
 
             routes.Get("/items/boom", _ => throw new InvalidOperationException("secret detail"));
 
+            routes.Get("/items/full", _ =>
+                throw new WebApiException(HttpStatusCode.Conflict, "item_full", "The item is full"));
+
             routes.Get("/items/slow", async request =>
             {
                 await Task.Delay(TimeSpan.FromSeconds(30), request.CancellationToken);
@@ -68,6 +71,9 @@ public class RoutedHandlerTests
             });
 
             routes.Delete("/items/{id}", _ => Task.FromResult(ApiResult.NoContent()));
+
+            routes.Get("/items/named/{name}", request =>
+                Task.FromResult(ApiResult.Ok(new { Name = request.Route("name") })));
         }
     }
 
@@ -137,6 +143,27 @@ public class RoutedHandlerTests
 
         Assert.Equal(4, Json(response).GetProperty("page").GetInt32());
         Assert.Equal("a b c", Json(response).GetProperty("tag").GetString());
+    }
+
+    [Fact]
+    public async Task Handle_EncodedCommaInAListValue_DoesNotSplitIt()
+    {
+        var request = Event("GET", "/items", query: new() { ["labels"] = "a,b,c,d" });
+        request.RawQueryString = "labels=a%2Cb&labels=c,d";
+
+        var response = await Send(new ItemsHandler(), request);
+
+        Assert.Equal(
+            ["a,b", "c", "d"],
+            Json(response).GetProperty("labels").EnumerateArray().Select(label => label.GetString()));
+    }
+
+    [Fact]
+    public async Task Handle_ListWithOnlyDecodedParameters_IsSplitOnCommas()
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/items", query: new() { ["labels"] = "a,b" }));
+
+        Assert.Equal(["a", "b"], Json(response).GetProperty("labels").EnumerateArray().Select(label => label.GetString()));
     }
 
     [Fact]
@@ -235,6 +262,16 @@ public class RoutedHandlerTests
     }
 
     [Fact]
+    public async Task Handle_EncodedPath_IsDecodedOncePerSegment()
+    {
+        var named = await Send(new ItemsHandler(), Event("GET", "/items/named/a%2Fb%20c%2525"));
+        var literal = await Send(new ItemsHandler(), Event("GET", "/items/%68ealth"));
+
+        Assert.Equal("a/b c%25", Json(named).GetProperty("name").GetString());
+        Assert.Equal(200, literal.StatusCode);
+    }
+
+    [Fact]
     public async Task Handle_WrongMethod_Returns405()
     {
         var response = await Send(new ItemsHandler(), Event("PATCH", "/items"));
@@ -258,7 +295,26 @@ public class RoutedHandlerTests
 
         Assert.Equal(500, response.StatusCode);
         Assert.Equal("An error occurred", Json(response).GetProperty("detail").GetString());
+        Assert.Equal("server_error", Json(response).GetProperty("code").GetString());
         Assert.DoesNotContain("secret detail", response.Body);
+    }
+
+    [Fact]
+    public async Task Handle_WebApiExceptionWithACode_ReturnsTheCodeBesideTheDetail()
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/items/full"));
+
+        Assert.Equal(409, response.StatusCode);
+        Assert.Equal("item_full", Json(response).GetProperty("code").GetString());
+        Assert.Equal("The item is full", Json(response).GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task Handle_UnknownRoute_ReportsTheNotFoundCode()
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/nowhere"));
+
+        Assert.Equal("not_found", Json(response).GetProperty("code").GetString());
     }
 
     [Fact]
@@ -268,6 +324,30 @@ public class RoutedHandlerTests
             new TestLambdaContext { RemainingTime = TimeSpan.FromSeconds(2.2) });
 
         Assert.Equal(503, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Handle_InvocationStartedWithLittleTimeLeft_IsStillCancelledBeforeTheDeadline()
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/items/slow"),
+            new TestLambdaContext { RemainingTime = TimeSpan.FromSeconds(1.5) });
+
+        Assert.Equal(503, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(30_000, 29_000)]
+    [InlineData(2_500, 1_500)]
+    [InlineData(2_000, 1_000)]
+    [InlineData(1_500, 750)]
+    [InlineData(400, 200)]
+    [InlineData(0, 0)]
+    [InlineData(-100, 0)]
+    public void TimeUntilCancelled_KeepsBackASecond_OrHalfOfAShortRemainder(int remainingMs, int expectedMs)
+    {
+        Assert.Equal(
+            TimeSpan.FromMilliseconds(expectedMs),
+            LambdaHost.TimeUntilCancelled(TimeSpan.FromMilliseconds(remainingMs)));
     }
 
     [Fact]
@@ -289,6 +369,41 @@ public class RoutedHandlerTests
         var response = await Send(new ItemsHandler(), request);
 
         Assert.Equal(200, response.StatusCode);
+    }
+
+    private sealed class TwiceMappedHandler : RoutedHandler
+    {
+        protected override void MapRoutes(RouteBuilder routes) => routes
+            .Get("/twice/{id}", _ => Task.FromResult(ApiResult.NoContent()))
+            .Get("/twice/{name}", _ => Task.FromResult(ApiResult.NoContent()));
+    }
+
+    [Fact]
+    public void RouteKeys_AreWhatTheHandlerMaps_InTheFormTheGatewayUses()
+    {
+        var keys = new ItemsHandler().RouteKeys;
+
+        Assert.Contains("GET /items/{id}", keys);
+        Assert.Contains("POST /items", keys);
+        Assert.Equal(keys.Count, keys.Distinct().Count());
+    }
+
+    [Fact]
+    public void UseServices_RouteMappedTwice_FailsAsTheHandlerStarts()
+    {
+        var services = new ServiceCollection().AddLogging().AddLambdaHostServices().BuildServiceProvider();
+
+        var ex = Assert.Throws<InvalidOperationException>(() => new TwiceMappedHandler().UseServices(services));
+
+        Assert.Contains("already mapped", ex.Message);
+    }
+
+    [Fact]
+    public async Task Handle_RouteMappedTwice_IsNeverServed()
+    {
+        var response = await Send(new TwiceMappedHandler(), Event("GET", "/twice/1"));
+
+        Assert.Equal(500, response.StatusCode);
     }
 
     [Fact]

@@ -10,6 +10,19 @@ public interface ISecureStore
     Task RemoveAsync(string key);
 }
 
+// Small settings that belong to the device rather than to an account, such as the chosen
+// theme. Values are kept in plain text, so never secrets. Access is synchronous because
+// some preferences are needed before the first window is shown. A value that cannot be
+// read counts as not set; a change that cannot be kept throws.
+public interface IDevicePreferences
+{
+    string? Get(string key);
+
+    void Set(string key, string value);
+
+    void Remove(string key);
+}
+
 // Runs a sign-in or consent flow in the user's own browser and hands back the result.
 // The redirect address has to exist before the flow starts, because the server needs
 // it to build the provider's authorization address.
@@ -51,6 +64,30 @@ public interface IDeviceInfo
     string DeviceName { get; }
 }
 
+// Implemented by the UI layer, which owns the window the clipboard belongs to.
+public interface IClipboardWriter
+{
+    Task SetTextAsync(string text);
+}
+
+// Where the platform runs one copy of the app, a later launch hands its arguments, such
+// as a link the operating system opened with the app, to the copy already running.
+public interface IActivationSource
+{
+    // Called on a background thread. The task ends once the app has acted on the
+    // arguments, and only then is the launch told they were taken. Arguments that
+    // arrived before Listen are handed over at once.
+    void Listen(Func<IReadOnlyList<string>, Task> received);
+}
+
+// Where the operating system hands the running app a web address the app has claimed,
+// such as an Apple universal link, rather than starting it with the address.
+public interface IWebLinkSource
+{
+    // Called on the thread the platform delivers the link on.
+    void Listen(Action<string> opened);
+}
+
 public sealed class InMemorySecureStore : ISecureStore
 {
     private readonly Dictionary<string, string> _values = [];
@@ -69,4 +106,15 @@ public sealed class InMemorySecureStore : ISecureStore
         _values.Remove(key);
         return Task.CompletedTask;
     }
+}
+
+public sealed class InMemoryDevicePreferences : IDevicePreferences
+{
+    private readonly Dictionary<string, string> _values = [];
+
+    public string? Get(string key) => _values.GetValueOrDefault(key);
+
+    public void Set(string key, string value) => _values[key] = value;
+
+    public void Remove(string key) => _values.Remove(key);
 }

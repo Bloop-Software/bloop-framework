@@ -14,7 +14,13 @@ public abstract class RoutedHandler : LambdaHost
 
     protected abstract void MapRoutes(RouteBuilder routes);
 
+    // The routes this handler serves, so a deployment's route list can be checked against them.
+    public IReadOnlyList<string> RouteKeys => GetRoutes().Keys;
+
     protected override bool IsAnswerForTheCaller(Exception exception) => exception is WebApiException;
+
+    // A route mapped twice fails here, as the handler starts, rather than on a request.
+    private protected override void Prepare() => GetRoutes();
 
     // Declared on the method so that it applies whichever assembly the deriving handler
     // lives in; no handler project needs its own serializer declaration.
@@ -55,7 +61,7 @@ public abstract class RoutedHandler : LambdaHost
         }
         catch (WebApiException ex)
         {
-            return GatewayResponses.Error(ex.StatusCode, ex.Message);
+            return GatewayResponses.Error(ex.StatusCode, ex.Message, ex.Code);
         }
         catch (OperationCanceledException)
         {
