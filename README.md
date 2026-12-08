@@ -12,7 +12,7 @@ Generic, architecture-agnostic building blocks shared by every Bloop product. No
 - `Bloop.OAuth` — OAuth 2 / OpenID Connect client and id-token validation.
 - `Bloop.WebApi` — what an API needs regardless of host: request context, bearer authentication contract, API exceptions.
 - `Bloop.IntegrationTests` — the step-based runner used for tests against a deployed stack.
-- `client/` — `Bloop.Client` (API client base, secure store and browser abstractions) and `Bloop.Client.Desktop`.
+- `client/` — `Bloop.Client` (API client base, secure store and browser abstractions), `Bloop.Client.Desktop`, and `Bloop.Client.iOS` and `Bloop.Client.Android` (Keychain or Keystore secrets, preferences, sign-in through the system's sign-in sheet or browser). The phone projects need the `ios` and `android` workloads, so they are left out of `Bloop.slnx` and built through the apps that use them.
 
 ## Build and test
 
