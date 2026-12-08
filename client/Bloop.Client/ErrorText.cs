@@ -26,6 +26,9 @@ public static class ApiErrorCodes
     // Anything else that went wrong.
     public const string Unexpected = "unexpected";
 
+    // The browser refused to open the sign-in window.
+    public const string SignInWindowBlocked = "sign_in_window_blocked";
+
     public static string For(HttpStatusCode statusCode) => statusCode switch
     {
         HttpStatusCode.Unauthorized => Unauthorized,
@@ -38,6 +41,13 @@ public static class ApiErrorCodes
         >= HttpStatusCode.InternalServerError => ServerError,
         _ => InvalidRequest,
     };
+}
+
+// A failure on the device itself that the user can do something about, named by one of
+// the codes in ApiErrorCodes. The detail is for logs; ErrorText shows the code's text.
+public sealed class ClientFailureException(string code, string detail) : Exception(detail)
+{
+    public string Code { get; } = code;
 }
 
 // Turns a failure into text for the user. An error's code is looked up as a resource named
@@ -53,6 +63,7 @@ public static class ErrorText
         {
             ApiException api => Find(api.Code, appResources) ?? api.Message,
             HttpRequestException => Find(ApiErrorCodes.Unreachable, appResources) ?? ClientStrings.Error_unreachable,
+            ClientFailureException failure => Find(failure.Code, appResources) ?? ClientStrings.Error_unexpected,
             _ => Find(ApiErrorCodes.Unexpected, appResources) ?? ClientStrings.Error_unexpected,
         };
 

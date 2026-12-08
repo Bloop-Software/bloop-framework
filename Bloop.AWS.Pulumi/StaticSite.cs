@@ -5,7 +5,42 @@ using Aws = Pulumi.Aws;
 
 namespace Bloop.AWS.Deploy;
 
-public sealed record SiteFile(string Key, Input<string> Content, string ContentType);
+// A file is either text given here or one read from disk at SourcePath.
+public sealed record SiteFile(string Key, Input<string>? Content, string ContentType, string? SourcePath = null)
+{
+    // Every file under a folder, keyed by its path within it. Precompressed copies are left
+    // out: S3 cannot choose between them, and CloudFront compresses on its own.
+    public static IReadOnlyList<SiteFile> FromFolder(string folder) =>
+        Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+            .Where(path => Path.GetExtension(path) is not (".br" or ".gz"))
+            .Select(path => new SiteFile(
+                "/" + Path.GetRelativePath(folder, path).Replace(Path.DirectorySeparatorChar, '/'),
+                null,
+                ContentTypeOf(path),
+                Path.GetFullPath(path)))
+            .OrderBy(file => file.Key, StringComparer.Ordinal)
+            .ToList();
+
+    public static string ContentTypeOf(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".html" or ".htm" => "text/html; charset=utf-8",
+        ".js" or ".mjs" => "text/javascript; charset=utf-8",
+        ".css" => "text/css; charset=utf-8",
+        ".json" or ".map" => "application/json",
+        ".webmanifest" => "application/manifest+json",
+        ".wasm" => "application/wasm",
+        ".svg" => "image/svg+xml",
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".ico" => "image/x-icon",
+        ".woff2" => "font/woff2",
+        ".woff" => "font/woff",
+        ".ttf" => "font/ttf",
+        ".txt" => "text/plain; charset=utf-8",
+        ".xml" => "application/xml",
+        _ => "application/octet-stream",
+    };
+}
 
 // Rewrites maps a path prefix to the file served for every path under it, such as
 // "/invite/" to "/invite.html" for a page that reads the rest of the path itself.
@@ -53,7 +88,8 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
             {
                 Bucket = bucket.Id,
                 Key = file.Key.TrimStart('/'),
-                Content = file.Content,
+                Content = file.SourcePath == null ? file.Content : null,
+                Source = file.SourcePath == null ? null : new FileAsset(file.SourcePath),
                 ContentType = file.ContentType,
                 CacheControl = "max-age=300",
             }, options);
