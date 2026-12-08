@@ -44,13 +44,17 @@ public sealed record SiteFile(string Key, Input<string>? Content, string Content
 
 // Rewrites maps a path prefix to the file served for every path under it, such as
 // "/invite/" to "/invite.html" for a page that reads the rest of the path itself.
+// FolderIndexes serves /pricing/ and /pricing from /pricing/index.html. NotFoundPage is
+// served, with status 404, for any path that has no file.
 public sealed record StaticSiteArgs(
     string Prefix,
     string Name,
     string DomainName,
     Input<string> ZoneId,
     IReadOnlyList<SiteFile> Files,
-    IReadOnlyDictionary<string, string>? Rewrites = null);
+    IReadOnlyDictionary<string, string>? Rewrites = null,
+    bool FolderIndexes = false,
+    string? NotFoundPage = null);
 
 public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3.Bucket Bucket)
 {
@@ -84,15 +88,20 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
 
         foreach (var file in args.Files)
         {
-            new Aws.S3.BucketObjectv2($"{name}-site-{Slug(file.Key)}", new Aws.S3.BucketObjectv2Args
+            var objectArgs = new Aws.S3.BucketObjectv2Args
             {
                 Bucket = bucket.Id,
                 Key = file.Key.TrimStart('/'),
-                Content = file.SourcePath == null ? file.Content : null,
-                Source = file.SourcePath == null ? null : new FileAsset(file.SourcePath),
                 ContentType = file.ContentType,
                 CacheControl = "max-age=300",
-            }, options);
+            };
+
+            if (file.SourcePath is { } source)
+                objectArgs.Source = new FileAsset(source);
+            else
+                objectArgs.Content = file.Content;
+
+            new Aws.S3.BucketObjectv2($"{name}-site-{Slug(file.Key)}", objectArgs, options);
         }
 
         var certificate = new Aws.Acm.Certificate($"{name}-certificate", new Aws.Acm.CertificateArgs
@@ -138,13 +147,14 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
             Compress = true,
         };
 
-        if (args.Rewrites is { Count: > 0 } rewrites)
+        var rewrites = args.Rewrites ?? new Dictionary<string, string>();
+        if (rewrites.Count > 0 || args.FolderIndexes)
         {
             var rewrite = new Aws.CloudFront.Function($"{name}-rewrites", new Aws.CloudFront.FunctionArgs
             {
                 Name = $"{args.Prefix}-{name}-rewrites",
                 Runtime = "cloudfront-js-2.0",
-                Code = RewriteCode(rewrites),
+                Code = RewriteCode(rewrites, args.FolderIndexes),
                 Publish = true,
             }, options);
 
@@ -173,6 +183,7 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
                 },
             },
             DefaultCacheBehavior = behaviour,
+            CustomErrorResponses = NotFoundResponses(args.NotFoundPage),
             Restrictions = new Aws.CloudFront.Inputs.DistributionRestrictionsArgs
             {
                 GeoRestriction = new Aws.CloudFront.Inputs.DistributionRestrictionsGeoRestrictionArgs { RestrictionType = "none" },
@@ -229,8 +240,9 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
         },
     });
 
-    // Longest prefix first, so a narrower rule wins over a wider one.
-    public static string RewriteCode(IReadOnlyDictionary<string, string> rewrites)
+    // Longest prefix first, so a narrower rule wins over a wider one. A folder's index is
+    // tried only for paths no rule matched; a path whose last part has no dot is a folder.
+    public static string RewriteCode(IReadOnlyDictionary<string, string> rewrites, bool folderIndexes = false)
     {
         var code = new StringBuilder("function handler(event) {\n  var request = event.request;\n");
         foreach (var (prefix, target) in rewrites.OrderByDescending(r => r.Key.Length))
@@ -239,7 +251,34 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
                 .Append($"request.uri = {JsonSerializer.Serialize(target)}; return request; }}\n");
         }
 
+        if (folderIndexes)
+        {
+            code.Append("  if (request.uri.endsWith('/')) { request.uri += 'index.html'; }\n")
+                .Append("  else if (request.uri.lastIndexOf('.') < request.uri.lastIndexOf('/')) { request.uri += '/index.html'; }\n");
+        }
+
         return code.Append("  return request;\n}\n").ToString();
+    }
+
+    // Without permission to list the bucket, S3 answers 403 rather than 404 for a missing file.
+    public static List<Aws.CloudFront.Inputs.DistributionCustomErrorResponseArgs> NotFoundResponses(string? page)
+    {
+        var responses = new List<Aws.CloudFront.Inputs.DistributionCustomErrorResponseArgs>();
+        if (page == null)
+            return responses;
+
+        foreach (var status in new[] { 403, 404 })
+        {
+            responses.Add(new Aws.CloudFront.Inputs.DistributionCustomErrorResponseArgs
+            {
+                ErrorCode = status,
+                ResponseCode = 404,
+                ResponsePagePath = page,
+                ErrorCachingMinTtl = 60,
+            });
+        }
+
+        return responses;
     }
 
     private static string Slug(string key) =>
