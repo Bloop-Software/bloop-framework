@@ -280,3 +280,20 @@ public class SharedConnectionTests : PostgresTestBase
         Assert.Empty(await readOnly.Orders.ToListAsync());
     }
 }
+
+public class RotatedPasswordTests : PostgresTestBase
+{
+    [Fact]
+    public async Task ServerRefusingThePassword_IsRecognisedAsStaleSettings()
+    {
+        var rotated = new NpgsqlConnectionStringBuilder(Database.ConnectionString)
+        {
+            Password = "not-the-password-any-more", Pooling = false,
+        };
+        await using var connection = new NpgsqlConnection(rotated.ConnectionString);
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => connection.OpenAsync(TestContext.Current.CancellationToken));
+
+        Assert.True(new RejectedCredentialsDetector().IndicatesStaleSettings(ex), ex.ToString());
+    }
+}

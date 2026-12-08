@@ -7,7 +7,9 @@ namespace Bloop.Net;
 // and connects only to globally routable addresses, which also defeats a DNS record that
 // changes between a check and the connection. Redirects are left to the caller so each
 // hop can be validated, and no proxy is used because a proxy would hide the real target
-// from the address check.
+// from the address check. Cookies are neither kept nor sent: one handler serves every
+// caller, so a cookie set in answer to one user's address would otherwise travel with
+// the next user's request to the same host.
 public static class PublicInternetHttpHandler
 {
     public const string BlockedMessage = "The address is not reachable from the internet";
@@ -17,6 +19,7 @@ public static class PublicInternetHttpHandler
         {
             AllowAutoRedirect = false,
             UseProxy = false,
+            UseCookies = false,
             AutomaticDecompression = DecompressionMethods.All,
             ConnectTimeout = connectTimeout ?? TimeSpan.FromSeconds(10),
             ConnectCallback = ConnectAsync,

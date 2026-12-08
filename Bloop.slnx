@@ -3,6 +3,9 @@
     <Project Path="Bloop.AWS.Lambda.LocalHost/Bloop.AWS.Lambda.LocalHost.csproj" />
     <Project Path="Bloop.AWS.Lambda.Tests/Bloop.AWS.Lambda.Tests.csproj" />
     <Project Path="Bloop.AWS.Lambda/Bloop.AWS.Lambda.csproj" />
+    <Project Path="Bloop.AWS.Pulumi/Bloop.AWS.Pulumi.csproj" />
+    <Project Path="Bloop.AWS.Secrets.Tests/Bloop.AWS.Secrets.Tests.csproj" />
+    <Project Path="Bloop.AWS.Secrets/Bloop.AWS.Secrets.csproj" />
     <Project Path="Bloop.EntityFramework.PostgreSql.Tests/Bloop.EntityFramework.PostgreSql.Tests.csproj" />
     <Project Path="Bloop.EntityFramework.PostgreSql/Bloop.EntityFramework.PostgreSql.csproj" />
     <Project Path="Bloop.EntityFramework.Tests/Bloop.EntityFramework.Tests.csproj" />
