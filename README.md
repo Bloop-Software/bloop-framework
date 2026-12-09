@@ -4,7 +4,8 @@ Generic, architecture-agnostic building blocks shared by every Bloop product. No
 
 ## Layout
 
-- `Bloop` — general-purpose types: security helpers (`ISecretProtector`, PKCE, opaque tokens), `Bloop.Net` (an HTTP handler that only reaches the public internet), extensions.
+- `Bloop` — general-purpose types: security helpers (`ISecretProtector`, PKCE, opaque tokens), `Bloop.Net` (an HTTP handler that only reaches the public internet, and `DomainNames` for normalising domains and matching addresses to them), extensions.
+- `Bloop.Dns` — TXT record lookups (`ITxtRecordLookup`, `AddTxtRecordLookup`) over DnsClient.NET, uncached, through the system's resolvers.
 - `Bloop.AWS.Lambda` — `LambdaHost`, the in-Lambda router (`RoutedHandler`), `ScheduledHandler` and telemetry.
 - `Bloop.AWS.Lambda.LocalHost` — runs the same handlers under Kestrel for local debugging and self-hosting.
 - `Bloop.EntityFramework` — provider-neutral EF Core helpers (read-only contexts, unit of work).
