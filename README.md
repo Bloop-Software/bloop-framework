@@ -4,7 +4,8 @@ Generic, architecture-agnostic building blocks shared by every Bloop product. No
 
 ## Layout
 
-- `Bloop` — general-purpose types: security helpers (`ISecretProtector`, PKCE, opaque tokens), `Bloop.Net` (an HTTP handler that only reaches the public internet), extensions.
+- `Bloop` — general-purpose types: security helpers (`ISecretProtector`, PKCE, opaque tokens), `Bloop.Net` (an HTTP handler that only reaches the public internet, and `DomainNames` for normalising domains and matching addresses to them), extensions.
+- `Bloop.Dns` — TXT record lookups (`ITxtRecordLookup`, `AddTxtRecordLookup`) over DnsClient.NET, uncached, through the system's resolvers.
 - `Bloop.AWS.Lambda` — `LambdaHost`, the in-Lambda router (`RoutedHandler`), `ScheduledHandler` and telemetry.
 - `Bloop.AWS.Lambda.LocalHost` — runs the same handlers under Kestrel for local debugging and self-hosting.
 - `Bloop.EntityFramework` — provider-neutral EF Core helpers (read-only contexts, unit of work).
@@ -12,7 +13,7 @@ Generic, architecture-agnostic building blocks shared by every Bloop product. No
 - `Bloop.OAuth` — OAuth 2 / OpenID Connect client and id-token validation.
 - `Bloop.WebApi` — what an API needs regardless of host: request context, bearer authentication contract, API exceptions.
 - `Bloop.IntegrationTests` — the step-based runner used for tests against a deployed stack.
-- `client/` — `Bloop.Client` (API client base, secure store and browser abstractions) and `Bloop.Client.Desktop`.
+- `client/` — `Bloop.Client` (API client base, secure store and browser abstractions), `Bloop.Client.Desktop`, and `Bloop.Client.iOS` and `Bloop.Client.Android` (Keychain or Keystore secrets, preferences, sign-in through the system's sign-in sheet or browser), and `Bloop.Client.Browser` (secrets in IndexedDB under a key the browser won't let scripts read, preferences in local storage, sign-in in a pop-up that ends on its `signin-callback.html`). The phone and browser projects need the `ios`, `android` and `wasm-tools` workloads, so they are left out of `Bloop.slnx` and built through the apps that use them.
 
 ## Build and test
 

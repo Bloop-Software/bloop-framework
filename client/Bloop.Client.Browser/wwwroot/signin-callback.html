@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Sign-in</title>
+  <style>body { font: 16px system-ui, sans-serif; margin: 3em auto; max-width: 28em; padding: 0 1em; }</style>
+</head>
+<body>
+  <p>You can close this window.</p>
+  <script>
+    // Hand the answer to the app on a channel only pages of this origin can use, take the
+    // code out of the address bar and history, and close.
+    const query = location.search;
+    history.replaceState(null, "", location.pathname);
+    const channel = new BroadcastChannel("bloop-sign-in");
+    channel.postMessage({ query });
+    channel.close();
+    setTimeout(() => window.close(), 50);
+  </script>
+</body>
+</html>

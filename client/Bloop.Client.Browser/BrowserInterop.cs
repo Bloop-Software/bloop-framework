@@ -1,0 +1,51 @@
+using System.Runtime.InteropServices.JavaScript;
+using System.Runtime.Versioning;
+
+namespace Bloop.Client.Browser;
+
+[SupportedOSPlatform("browser")]
+internal static partial class BrowserInterop
+{
+    public const string Module = "bloop-client";
+
+    public const string ModulePath = "/_content/Bloop.Client.Browser/bloop-client.js";
+
+    [JSImport("secretGet", Module)]
+    public static partial Task<string?> SecretGetAsync(string name);
+
+    [JSImport("secretSet", Module)]
+    public static partial Task SecretSetAsync(string name, string value);
+
+    [JSImport("secretRemove", Module)]
+    public static partial Task SecretRemoveAsync(string name);
+
+    [JSImport("preferenceGet", Module)]
+    public static partial string? PreferenceGet(string name);
+
+    [JSImport("preferenceSet", Module)]
+    public static partial void PreferenceSet(string name, string value);
+
+    [JSImport("preferenceRemove", Module)]
+    public static partial void PreferenceRemove(string name);
+
+    [JSImport("origin", Module)]
+    public static partial string Origin();
+
+    [JSImport("deviceName", Module)]
+    public static partial string DeviceName();
+
+    [JSImport("openSignInWindow", Module)]
+    public static partial bool OpenSignInWindow();
+
+    [JSImport("navigateSignInWindow", Module)]
+    public static partial bool NavigateSignInWindow(string address);
+
+    [JSImport("closeSignInWindow", Module)]
+    public static partial void CloseSignInWindow();
+
+    [JSImport("listenForSignIn", Module)]
+    public static partial void ListenForSignIn([JSMarshalAs<JSType.Function<JSType.String>>] Action<string> received);
+
+    [JSImport("stopListeningForSignIn", Module)]
+    public static partial void StopListeningForSignIn();
+}

@@ -8,6 +8,7 @@
     <Project Path="Bloop.AWS.Secrets.Tests/Bloop.AWS.Secrets.Tests.csproj" />
     <Project Path="Bloop.AWS.Secrets/Bloop.AWS.Secrets.csproj" />
     <Project Path="Bloop.AWS.Sqs/Bloop.AWS.Sqs.csproj" />
+    <Project Path="Bloop.Dns/Bloop.Dns.csproj" />
     <Project Path="Bloop.EntityFramework.PostgreSql.Tests/Bloop.EntityFramework.PostgreSql.Tests.csproj" />
     <Project Path="Bloop.EntityFramework.PostgreSql/Bloop.EntityFramework.PostgreSql.csproj" />
     <Project Path="Bloop.EntityFramework.Tests/Bloop.EntityFramework.Tests.csproj" />
