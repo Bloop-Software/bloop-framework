@@ -1,6 +1,5 @@
 <Solution>
   <Folder Name="/Bloop/">
-    <Project Path="Bloop.AWS.Lambda.LocalHost/Bloop.AWS.Lambda.LocalHost.csproj" />
     <Project Path="Bloop.AWS.Lambda.Tests/Bloop.AWS.Lambda.Tests.csproj" />
     <Project Path="Bloop.AWS.Lambda/Bloop.AWS.Lambda.csproj" />
     <Project Path="Bloop.AWS.Pulumi/Bloop.AWS.Pulumi.csproj" />
