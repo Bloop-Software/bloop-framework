@@ -104,29 +104,7 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
             new Aws.S3.BucketObjectv2($"{name}-site-{Slug(file.Key)}", objectArgs, options);
         }
 
-        var certificate = new Aws.Acm.Certificate($"{name}-certificate", new Aws.Acm.CertificateArgs
-        {
-            Region = CertificateRegion,
-            DomainName = args.DomainName,
-            ValidationMethod = "DNS",
-        }, options);
-
-        var validationRecord = new Aws.Route53.Record($"{name}-certificate-validation", new Aws.Route53.RecordArgs
-        {
-            ZoneId = args.ZoneId,
-            Name = certificate.DomainValidationOptions.Apply(o => o[0].ResourceRecordName!),
-            Type = certificate.DomainValidationOptions.Apply(o => o[0].ResourceRecordType!),
-            Records = { certificate.DomainValidationOptions.Apply(o => o[0].ResourceRecordValue!) },
-            Ttl = 300,
-            AllowOverwrite = true,
-        }, options);
-
-        var validation = new Aws.Acm.CertificateValidation($"{name}-certificate-issued", new Aws.Acm.CertificateValidationArgs
-        {
-            Region = CertificateRegion,
-            CertificateArn = certificate.Arn,
-            ValidationRecordFqdns = { validationRecord.Fqdn },
-        }, options);
+        var certificateArn = Certificates.CreateValidated(name, args.DomainName, args.ZoneId, CertificateRegion, options);
 
         var access = new Aws.CloudFront.OriginAccessControl($"{name}-site-access", new Aws.CloudFront.OriginAccessControlArgs
         {
@@ -190,7 +168,7 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
             },
             ViewerCertificate = new Aws.CloudFront.Inputs.DistributionViewerCertificateArgs
             {
-                AcmCertificateArn = validation.CertificateArn,
+                AcmCertificateArn = certificateArn,
                 SslSupportMethod = "sni-only",
                 MinimumProtocolVersion = "TLSv1.2_2021",
             },
