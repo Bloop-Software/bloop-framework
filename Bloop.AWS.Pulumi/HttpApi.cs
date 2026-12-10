@@ -7,11 +7,14 @@ public sealed record HttpApiArgs(
     string Prefix,
     IReadOnlyList<string>? AllowedOrigins = null,
     int ThrottlingRatePerSecond = 50,
-    int ThrottlingBurst = 100);
+    int ThrottlingBurst = 100,
+    string? DomainName = null,
+    Input<string>? ZoneId = null);
 
 // An HTTP API with one explicit route per route key, so nothing is reachable that a
 // function did not declare. The API is created before its routes because the functions
-// behind them may need to be told its address.
+// behind them may need to be told its address. With DomainName, a name in the Route 53
+// zone ZoneId, the API is served there too; its own execute-api address keeps working.
 public static class HttpApi
 {
     public static Aws.ApiGatewayV2.Api Create(HttpApiArgs args, CustomResourceOptions? options = null)
@@ -35,7 +38,7 @@ public static class HttpApi
 
         var api = new Aws.ApiGatewayV2.Api("api", apiArgs, options);
 
-        new Aws.ApiGatewayV2.Stage("default-stage", new Aws.ApiGatewayV2.StageArgs
+        var stage = new Aws.ApiGatewayV2.Stage("default-stage", new Aws.ApiGatewayV2.StageArgs
         {
             ApiId = api.Id,
             Name = "$default",
@@ -47,7 +50,53 @@ public static class HttpApi
             },
         }, options);
 
+        if (args.DomainName is { Length: > 0 } domainName)
+        {
+            var zoneId = args.ZoneId ?? throw new ArgumentException("A domain name needs the zone it is in", nameof(args));
+            ServeAt(api, stage, domainName, zoneId, options);
+        }
+
         return api;
+    }
+
+    private static void ServeAt(
+        Aws.ApiGatewayV2.Api api, Aws.ApiGatewayV2.Stage stage, string domainName, Input<string> zoneId, CustomResourceOptions? options)
+    {
+        var certificateArn = Certificates.CreateValidated("api", domainName, zoneId, options: options);
+
+        var domain = new Aws.ApiGatewayV2.DomainName("api-domain", new Aws.ApiGatewayV2.DomainNameArgs
+        {
+            Domain = domainName,
+            DomainNameConfiguration = new Aws.ApiGatewayV2.Inputs.DomainNameDomainNameConfigurationArgs
+            {
+                CertificateArn = certificateArn,
+                EndpointType = "REGIONAL",
+                SecurityPolicy = "TLS_1_2",
+            },
+        }, options);
+
+        new Aws.ApiGatewayV2.ApiMapping("api-domain-mapping", new Aws.ApiGatewayV2.ApiMappingArgs
+        {
+            ApiId = api.Id,
+            DomainName = domain.Id,
+            Stage = stage.Name,
+        }, options);
+
+        new Aws.Route53.Record("api-domain-a", new Aws.Route53.RecordArgs
+        {
+            ZoneId = zoneId,
+            Name = domainName,
+            Type = "A",
+            Aliases =
+            {
+                new Aws.Route53.Inputs.RecordAliasArgs
+                {
+                    Name = domain.DomainNameConfiguration.Apply(c => c.TargetDomainName!),
+                    ZoneId = domain.DomainNameConfiguration.Apply(c => c.HostedZoneId!),
+                    EvaluateTargetHealth = false,
+                },
+            },
+        }, options);
     }
 
     public static void Route(
