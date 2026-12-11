@@ -39,11 +39,43 @@ public class ApiException(HttpStatusCode statusCode, string detail, string? code
 // Every failure surfaces as one of two exceptions: ApiException when the server
 // answered, and HttpRequestException when it could not be reached or did not answer in
 // time. Cancellation by the caller's own token still throws OperationCanceledException.
-public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint)
+public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint, OfflineCopies? offline = null)
 {
     protected Task<TResponse> GetAsync<TResponse>(
         string path, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken = default) =>
         SendAsync(() => new HttpRequestMessage(HttpMethod.Get, endpoint.Resolve(path)), responseType, cancellationToken);
+
+    // As GetAsync, keeping a copy of the answer on the device. When the server cannot be
+    // reached, the copy kept last time stands in for the answer.
+    protected async Task<TResponse> GetOrCopyAsync<TResponse>(
+        string path, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken = default)
+    {
+        if (offline == null)
+            return await GetAsync(path, responseType, cancellationToken);
+
+        var epoch = offline.Epoch;
+        var key = endpoint.Resolve(path).AbsoluteUri;
+        TResponse response;
+
+        try
+        {
+            response = await GetAsync(path, responseType, cancellationToken);
+        }
+        catch (HttpRequestException)
+        {
+            offline.SetOffline(true);
+
+            var (found, copy) = await offline.LoadAsync(key, responseType, epoch);
+            if (found)
+                return copy!;
+
+            throw;
+        }
+
+        offline.SetOffline(false);
+        await offline.SaveAsync(key, response, responseType, epoch);
+        return response;
+    }
 
     protected Task<TResponse> SendAsync<TRequest, TResponse>(
         HttpMethod method,

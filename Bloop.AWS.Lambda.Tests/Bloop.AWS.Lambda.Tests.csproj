@@ -19,7 +19,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Bloop.AWS.Lambda\Bloop.AWS.Lambda.csproj" />
-    <ProjectReference Include="..\Bloop.AWS.Lambda.LocalHost\Bloop.AWS.Lambda.LocalHost.csproj" />
     <ProjectReference Include="..\Bloop.AWS.Sqs\Bloop.AWS.Sqs.csproj" />
   </ItemGroup>
 

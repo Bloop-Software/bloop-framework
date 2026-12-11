@@ -15,8 +15,8 @@ namespace Bloop.AWS.Lambda;
 // ConfigureServices and gets a fresh scope per invocation.
 //
 // Deployed as a Lambda function, the handler builds and owns its container, configured
-// from environment variables. Run inside another host, such as the Kestrel adapter, the
-// host composes one container from all its handlers and attaches it with UseServices.
+// from environment variables. Run inside another host, such as a test, the host
+// composes one container from all its handlers and attaches it with UseServices.
 public abstract class LambdaHost
 {
     private static readonly TimeSpan DeadlineMargin = TimeSpan.FromSeconds(1);
