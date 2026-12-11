@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageVersion Include="AWSSDK.Core" Version="4.1.3" />
     <PackageVersion Include="AWSSDK.SecretsManager" Version="4.1.1.5" />
     <PackageVersion Include="AWSSDK.SQS" Version="4.1.0.5" />
     <PackageVersion Include="Amazon.Lambda.APIGatewayEvents" Version="3.0.1" />

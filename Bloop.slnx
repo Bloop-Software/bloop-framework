@@ -1,5 +1,7 @@
 <Solution>
   <Folder Name="/Bloop/">
+    <Project Path="Bloop.AWS.AppSync.Tests/Bloop.AWS.AppSync.Tests.csproj" />
+    <Project Path="Bloop.AWS.AppSync/Bloop.AWS.AppSync.csproj" />
     <Project Path="Bloop.AWS.Lambda.Tests/Bloop.AWS.Lambda.Tests.csproj" />
     <Project Path="Bloop.AWS.Lambda/Bloop.AWS.Lambda.csproj" />
     <Project Path="Bloop.AWS.Pulumi/Bloop.AWS.Pulumi.csproj" />
