@@ -23,6 +23,7 @@
   </Folder>
   <Folder Name="/Bloop/Client/">
     <Project Path="client/Bloop.Client.Desktop/Bloop.Client.Desktop.csproj" />
+    <Project Path="client/Bloop.Client.Testing/Bloop.Client.Testing.csproj" />
     <Project Path="client/Bloop.Client.Tests/Bloop.Client.Tests.csproj" />
     <Project Path="client/Bloop.Client/Bloop.Client.csproj" />
   </Folder>
