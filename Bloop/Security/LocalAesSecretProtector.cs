@@ -3,8 +3,8 @@ using System.Text;
 
 namespace Bloop.Security;
 
-// AES-256-GCM with a single locally held key. Suits tests and self-hosted deployments
-// where no key management service is available.
+// AES-256-GCM with a single key the process holds, such as one read from a secrets store
+// at start-up, where no key management service does the encrypting.
 public sealed class LocalAesSecretProtector : ISecretProtector
 {
     private const byte FormatVersion = 1;

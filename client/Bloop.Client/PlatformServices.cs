@@ -119,6 +119,25 @@ public sealed class InMemorySecureStore : ISecureStore
     }
 }
 
+public sealed class InMemoryOfflineStore : IOfflineStore
+{
+    public Dictionary<string, string> Values { get; } = [];
+
+    public Task<string?> ReadAsync(string key) => Task.FromResult(Values.GetValueOrDefault(key));
+
+    public Task WriteAsync(string key, string value)
+    {
+        Values[key] = value;
+        return Task.CompletedTask;
+    }
+
+    public Task ClearAsync()
+    {
+        Values.Clear();
+        return Task.CompletedTask;
+    }
+}
+
 public sealed class InMemoryDevicePreferences : IDevicePreferences
 {
     private readonly Dictionary<string, string> _values = [];

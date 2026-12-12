@@ -15,7 +15,8 @@ public class RoutedHandlerTests
 {
     private sealed record CreateItem(string Name, int Quantity);
 
-    private sealed record ItemQuery(int Page = 1, string? Tag = null, string[]? Labels = null);
+    private sealed record ItemQuery(
+        int Page = 1, string? Tag = null, string[]? Labels = null, DayOfWeek[]? Days = null, int[]? Sizes = null);
 
     private sealed class Marker(string value)
     {
@@ -32,7 +33,7 @@ public class RoutedHandlerTests
             routes.Get("/items", request =>
             {
                 var query = request.BindQuery<ItemQuery>();
-                return Task.FromResult(ApiResult.Ok(new { query.Page, query.Tag, query.Labels }));
+                return Task.FromResult(ApiResult.Ok(new { query.Page, query.Tag, query.Labels, query.Days, query.Sizes }));
             });
 
             routes.Get("/items/{id}", request =>
@@ -156,6 +157,23 @@ public class RoutedHandlerTests
         Assert.Equal(
             ["a,b", "c", "d"],
             Json(response).GetProperty("labels").EnumerateArray().Select(label => label.GetString()));
+    }
+
+    [Theory]
+    [InlineData("days=1%2C2&sizes=10%2C20")]
+    [InlineData("days=1,2&sizes=10,20")]
+    [InlineData("days=1&days=2&sizes=10&sizes=20")]
+    [InlineData("days=Monday%2cTuesday&sizes=10%2c20")]
+    public async Task Handle_ListOfAnythingButText_IsSplitOnEncodedCommasToo(string query)
+    {
+        var request = Event("GET", "/items");
+        request.RawQueryString = query;
+
+        var response = await Send(new ItemsHandler(), request);
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.Equal([1, 2], Json(response).GetProperty("days").EnumerateArray().Select(day => day.GetInt32()));
+        Assert.Equal([10, 20], Json(response).GetProperty("sizes").EnumerateArray().Select(size => size.GetInt32()));
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/Bloop/">
-    <Project Path="Bloop.AWS.Lambda.LocalHost/Bloop.AWS.Lambda.LocalHost.csproj" />
+    <Project Path="Bloop.AWS.AppSync.Tests/Bloop.AWS.AppSync.Tests.csproj" />
+    <Project Path="Bloop.AWS.AppSync/Bloop.AWS.AppSync.csproj" />
     <Project Path="Bloop.AWS.Lambda.Tests/Bloop.AWS.Lambda.Tests.csproj" />
     <Project Path="Bloop.AWS.Lambda/Bloop.AWS.Lambda.csproj" />
     <Project Path="Bloop.AWS.Pulumi/Bloop.AWS.Pulumi.csproj" />
@@ -22,6 +23,7 @@
   </Folder>
   <Folder Name="/Bloop/Client/">
     <Project Path="client/Bloop.Client.Desktop/Bloop.Client.Desktop.csproj" />
+    <Project Path="client/Bloop.Client.Testing/Bloop.Client.Testing.csproj" />
     <Project Path="client/Bloop.Client.Tests/Bloop.Client.Tests.csproj" />
     <Project Path="client/Bloop.Client/Bloop.Client.csproj" />
   </Folder>

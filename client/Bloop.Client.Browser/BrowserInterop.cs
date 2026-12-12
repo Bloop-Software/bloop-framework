@@ -19,6 +19,15 @@ internal static partial class BrowserInterop
     [JSImport("secretRemove", Module)]
     public static partial Task SecretRemoveAsync(string name);
 
+    [JSImport("offlineGet", Module)]
+    public static partial Task<string?> OfflineGetAsync(string name);
+
+    [JSImport("offlineSet", Module)]
+    public static partial Task OfflineSetAsync(string name, string value);
+
+    [JSImport("offlineClear", Module)]
+    public static partial Task OfflineClearAsync();
+
     [JSImport("preferenceGet", Module)]
     public static partial string? PreferenceGet(string name);
 

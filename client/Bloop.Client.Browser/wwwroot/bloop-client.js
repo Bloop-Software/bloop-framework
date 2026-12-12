@@ -78,6 +78,31 @@ export function secretRemove(name) {
     return withDatabase(database => inStore(database, "readwrite", store => store.delete("value:" + name)));
 }
 
+// Copies of what the server answered, kept for viewing offline, encrypted as the secrets are.
+const offlinePrefix = "offline:";
+
+export function offlineGet(name) {
+    return secretGet(offlinePrefix + name);
+}
+
+export function offlineSet(name, value) {
+    return secretSet(offlinePrefix + name, value);
+}
+
+export function offlineClear() {
+    return withDatabase(async database => {
+        const keys = await inStore(database, "readonly", store => store.getAllKeys());
+        await inStore(database, "readwrite", store => {
+            for (const key of keys) {
+                if (typeof key === "string" && key.startsWith("value:" + offlinePrefix)) {
+                    store.delete(key);
+                }
+            }
+            return null;
+        });
+    });
+}
+
 export function preferenceGet(name) {
     try {
         return localStorage.getItem(name);

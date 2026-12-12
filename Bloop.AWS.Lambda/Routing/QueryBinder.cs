@@ -61,7 +61,14 @@ internal static class QueryBinder
         var elementType = GetElementType(type);
         if (elementType != null)
         {
-            var parts = (items ?? raw.Split(',')).Select(item => item.Trim()).Where(item => item.Length > 0).ToArray();
+            IEnumerable<string> separate = items ?? raw.Split(',');
+
+            // Only text can have a comma in it, so elsewhere an encoded one, which callers
+            // may well send, separates values too.
+            if (elementType != typeof(string))
+                separate = separate.SelectMany(item => item.Split(','));
+
+            var parts = separate.Select(item => item.Trim()).Where(item => item.Length > 0).ToArray();
             var array = Array.CreateInstance(elementType, parts.Length);
             for (var i = 0; i < parts.Length; i++)
                 array.SetValue(ConvertScalar(parts[i], elementType, name), i);

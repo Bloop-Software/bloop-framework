@@ -1,7 +1,6 @@
 using Amazon.Lambda.SQSEvents;
 using Amazon.SQS;
 using Amazon.SQS.Model;
-using Bloop.AWS.Lambda.LocalHost;
 using Bloop.AWS.Sqs;
 using Bloop.Queues;
 using Microsoft.Extensions.Configuration;
@@ -87,42 +86,6 @@ public class QueueTests
     [Fact]
     public void Messages_AreWrittenAsWebJson() =>
         Assert.Equal("""{"name":"a"}""", QueueMessages.Write(new Job("a")));
-
-    [Fact]
-    public async Task Hosted_MessagesSentToTheQueue_ReachTheHandler_AndFailuresAreTriedAgainThenDropped()
-    {
-        LocalQueueService<Job>.RetryDelay = TimeSpan.Zero;
-        var processed = new Processed();
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddQueuedLambda(new JobHandler(processed), new ConfigurationBuilder().Build(), "jobs");
-
-        await using var provider = services.BuildServiceProvider();
-        var hosted = provider.GetServices<IHostedService>().Single();
-        await hosted.StartAsync(TestContext.Current.CancellationToken);
-
-        await provider.GetRequiredService<IMessageQueue<Job>>().SendAsync(
-            [new Job("fail-always"), new Job("done")], TestContext.Current.CancellationToken);
-
-        await WaitUntilAsync(() => processed.Jobs.Count == 1);
-        await hosted.StopAsync(TestContext.Current.CancellationToken);
-
-        Assert.Equal("done", processed.Jobs.Single().Name);
-        Assert.Equal(LocalQueueService<Job>.Attempts, processed.Attempts["fail-always"]);
-    }
-
-    [Fact]
-    public void Hosted_TheLocalQueueTakesThePlaceOfOneRegisteredBefore()
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton(Substitute.For<IMessageQueue<Job>>());
-        services.AddQueuedLambda(new JobHandler(new Processed()), new ConfigurationBuilder().Build(), "jobs");
-
-        using var provider = services.BuildServiceProvider();
-
-        Assert.IsType<LocalMessageQueue<Job>>(provider.GetRequiredService<IMessageQueue<Job>>());
-    }
 
     [Fact]
     public async Task Sqs_SendsInBatchesOfTen_EachMessageAsJson()
