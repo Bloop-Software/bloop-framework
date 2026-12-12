@@ -58,6 +58,8 @@ public sealed class ApiRequest
 
     public string? Header(string name) => Gateway.GetHeader(name);
 
+    public string? Cookie(string name) => Gateway.GetCookie(name);
+
     public T BindQuery<T>() => QueryBinder.Bind<T>(Query, (_query ??= ReadQuery()).Items);
 
     // The fields of an application/x-www-form-urlencoded body, as an HTML form posts them.
