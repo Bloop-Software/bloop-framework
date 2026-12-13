@@ -1,4 +1,5 @@
 using Bloop.Client.Desktop;
+using Microsoft.Extensions.Time.Testing;
 using System.Net;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -182,6 +183,175 @@ public class ApiClientBaseTests
 
         Assert.False(endpoint.IsConfigured);
         Assert.Throws<InvalidOperationException>(() => endpoint.Resolve("/x"));
+    }
+}
+
+public class FreshReadsTests
+{
+    private sealed class WidgetApi(HttpClient http, ApiEndpoint endpoint) : ApiClientBase(http, endpoint)
+    {
+        public Task<Widget> GetWidgetAsync() => GetAsync("/widgets/1", TestJsonContext.Default.Widget);
+
+        public Task HeadAsync() => SendAsync(HttpMethod.Head, "/widgets/1");
+
+        public Task<Widget> CreateAsync() => SendAsync(
+            HttpMethod.Post, "widgets", new Widget("Cog", 5), TestJsonContext.Default.Widget, TestJsonContext.Default.Widget);
+
+        public Task DeleteAsync() => SendAsync(HttpMethod.Delete, "/widgets/1");
+
+        public void HearOfAChange() => BeginFreshReads();
+    }
+
+    private readonly FakeTimeProvider _clock = new();
+    private readonly ApiEndpoint _endpoint;
+    private readonly WidgetApi _api;
+
+    // For each request in turn: its method, and whether it asked for fresh data.
+    private readonly List<(HttpMethod Method, bool AskedForFresh)> _requests = [];
+    private Func<HttpRequestMessage, HttpResponseMessage?>? _answer;
+
+    public FreshReadsTests()
+    {
+        _endpoint = new ApiEndpoint(_clock) { BaseAddress = new Uri("https://host.example/") };
+        _api = new WidgetApi(new HttpClient(Handler()), _endpoint);
+    }
+
+    private RecordingHandler Handler() => new(request =>
+    {
+        _requests.Add((
+            request.Method,
+            request.Headers.TryGetValues("Bloop-Fresh-Read", out var values) && values.SequenceEqual(["1"])));
+
+        return _answer?.Invoke(request) ?? new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"name":"Gear","size":3}""", Encoding.UTF8, "application/json"),
+        };
+    });
+
+    private async Task<bool> NextReadAsksForFreshAsync()
+    {
+        await _api.GetWidgetAsync();
+        return _requests[^1].AskedForFresh;
+    }
+
+    [Fact]
+    public async Task Read_OnItsOwn_DoesNotAskForFreshData()
+    {
+        await _api.GetWidgetAsync();
+        await _api.HeadAsync();
+
+        Assert.Equal([(HttpMethod.Get, false), (HttpMethod.Head, false)], _requests);
+    }
+
+    [Fact]
+    public async Task Reads_AfterAChange_AskForFreshData_UntilTheWindowHasPassed()
+    {
+        await _api.CreateAsync();
+
+        Assert.True(await NextReadAsksForFreshAsync());
+        await _api.HeadAsync();
+        Assert.True(_requests[^1].AskedForFresh);
+
+        _clock.Advance(FreshReads.Window - TimeSpan.FromMilliseconds(1));
+        Assert.True(await NextReadAsksForFreshAsync());
+
+        _clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.False(await NextReadAsksForFreshAsync());
+    }
+
+    [Fact]
+    public async Task TheWindow_IsCountedFromWhenTheChangeWasAnswered_AndFromTheLastOfSeveral()
+    {
+        _answer = _ =>
+        {
+            _clock.Advance(TimeSpan.FromSeconds(30));
+            return null;
+        };
+        await _api.DeleteAsync();
+        _answer = null;
+
+        _clock.Advance(TimeSpan.FromSeconds(4));
+        await _api.DeleteAsync();
+        _clock.Advance(TimeSpan.FromSeconds(4));
+
+        Assert.True(await NextReadAsksForFreshAsync());
+    }
+
+    [Fact]
+    public async Task Change_NeverCarriesTheHeaderItself()
+    {
+        await _api.CreateAsync();
+        await _api.DeleteAsync();
+
+        Assert.Equal([(HttpMethod.Post, false), (HttpMethod.Delete, false)], _requests);
+    }
+
+    [Fact]
+    public async Task Reads_AfterAChangeTheServerRefused_AskForFreshData_SinceWhatIsThereNowIsLookedAtNext()
+    {
+        _answer = _ => new HttpResponseMessage(HttpStatusCode.Conflict)
+        {
+            Content = new StringContent("""{"detail":"Changed by someone else","code":"conflict"}"""),
+        };
+        await Assert.ThrowsAsync<ApiException>(() => _api.DeleteAsync());
+        _answer = null;
+
+        Assert.True(await NextReadAsksForFreshAsync());
+    }
+
+    [Fact]
+    public async Task Reads_AfterAChangeThatWentUnanswered_AskForFreshData_SinceItMayHaveBeenMade()
+    {
+        _answer = _ => throw new HttpRequestException("connection reset");
+        await Assert.ThrowsAsync<HttpRequestException>(() => _api.DeleteAsync());
+        _answer = null;
+
+        Assert.True(await NextReadAsksForFreshAsync());
+    }
+
+    [Fact]
+    public async Task Read_ThatFails_DoesNotMakeLaterReadsAskForFreshData()
+    {
+        _answer = _ => new HttpResponseMessage(HttpStatusCode.NotFound);
+        await Assert.ThrowsAsync<ApiException>(() => _api.GetWidgetAsync());
+        _answer = null;
+
+        Assert.False(await NextReadAsksForFreshAsync());
+    }
+
+    [Fact]
+    public async Task WordOfAChangeFromElsewhere_MakesReadsAskForFreshData_ForTheSameWhile()
+    {
+        _api.HearOfAChange();
+
+        Assert.True(await NextReadAsksForFreshAsync());
+
+        _clock.Advance(FreshReads.Window);
+        Assert.False(await NextReadAsksForFreshAsync());
+    }
+
+    [Fact]
+    public async Task EveryClientOfOneEndpoint_AsksForFreshData_AfterAChangeMadeThroughAnyOfThem()
+    {
+        var other = new WidgetApi(new HttpClient(Handler()), _endpoint);
+        var elsewhere = new WidgetApi(
+            new HttpClient(Handler()), new ApiEndpoint(_clock) { BaseAddress = new Uri("https://other.example/") });
+
+        await _api.CreateAsync();
+        await other.GetWidgetAsync();
+        var sameEndpoint = _requests[^1].AskedForFresh;
+        await elsewhere.GetWidgetAsync();
+
+        Assert.True(sameEndpoint);
+        Assert.False(_requests[^1].AskedForFresh);
+    }
+
+    [Fact]
+    public void TheHeader_IsTheOneTheServerLooksFor()
+    {
+        Assert.Equal("Bloop-Fresh-Read", FreshReads.Header);
+        Assert.Equal("1", FreshReads.Requested);
+        Assert.Equal(TimeSpan.FromSeconds(5), FreshReads.Window);
     }
 }
 
@@ -388,6 +558,97 @@ public class SecureStoreTests
         Assert.Equal("replaced", await new FileSecureStore(name).GetAsync("k"));
         Assert.Single(Directory.GetFiles(directory));
         Directory.Delete(Path.GetDirectoryName(directory)!, recursive: true);
+    }
+
+    private static string NewFolder(params (string Path, string Content)[] files)
+    {
+        var folder = Directory.CreateTempSubdirectory("bloop-tests-").FullName;
+        foreach (var (path, content) in files)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, path))!);
+            File.WriteAllText(Path.Combine(folder, path), content);
+        }
+
+        return folder;
+    }
+
+    private static string[] FilesOf(string folder) =>
+        [.. Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(folder, f)).Order()];
+
+    [Fact]
+    public void MovingWhatAnEarlierVersionKept_BringsEveryFileAcross_AndLeavesNothingWhereItWas()
+    {
+        var old = NewFolder(
+            ("preferences.json", "{}"), (Path.Combine("store", "abc"), "session"),
+            (Path.Combine("offline", "tasks", "one"), "copy"));
+        var current = Path.Combine(NewFolder(), "Synchrone");
+
+        DesktopSecureStore.MoveAcross(old, current);
+
+        Assert.False(Directory.Exists(old));
+        Assert.Equal(
+            [Path.Combine("offline", "tasks", "one"), "preferences.json", Path.Combine("store", "abc")], FilesOf(current));
+        Assert.Equal("session", File.ReadAllText(Path.Combine(current, "store", "abc")));
+        Directory.Delete(Path.GetDirectoryName(current)!, recursive: true);
+    }
+
+    [Fact]
+    public void MovingWhatAnEarlierVersionKept_KeepsWhatIsAlreadyAcross_AndStillLeavesNothingWhereItWas()
+    {
+        var old = NewFolder((Path.Combine("store", "abc"), "older session"), (Path.Combine("store", "def"), "another"));
+        var current = NewFolder((Path.Combine("store", "abc"), "session"));
+
+        DesktopSecureStore.MoveAcross(old, current);
+
+        Assert.False(Directory.Exists(old));
+        Assert.Equal("session", File.ReadAllText(Path.Combine(current, "store", "abc")));
+        Assert.Equal("another", File.ReadAllText(Path.Combine(current, "store", "def")));
+        Directory.Delete(current, recursive: true);
+    }
+
+    [Fact]
+    public void MovingWhatAnEarlierVersionKept_WhenThereIsNothing_MakesNothing()
+    {
+        var parent = NewFolder();
+
+        DesktopSecureStore.MoveAcross(Path.Combine(parent, "old"), Path.Combine(parent, "current"));
+
+        Assert.Empty(Directory.GetFileSystemEntries(parent));
+        Directory.Delete(parent);
+    }
+
+    [Fact]
+    public void MovingWhatAnEarlierVersionKept_WhenAFileCannotBeMoved_LeavesItForNextTime_WithoutFailing()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Needs a folder made read-only by its permissions");
+        var old = NewFolder(("preferences.json", "{}"));
+        var parent = NewFolder();
+        File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+        try
+        {
+            DesktopSecureStore.MoveAcross(old, Path.Combine(parent, "current"));
+
+            Assert.Equal(["preferences.json"], FilesOf(old));
+        }
+        finally
+        {
+            File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Directory.Delete(parent, recursive: true);
+            Directory.Delete(old, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TheDataFolder_OffWindows_StaysWhereItAlwaysWas()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows the folder is the local one");
+        var name = $"bloop-tests-{Guid.NewGuid():N}";
+
+        var folder = DesktopSecureStore.DataDirectory(name);
+
+        Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), name), folder);
+        Directory.Delete(folder);
     }
 
     [Fact]

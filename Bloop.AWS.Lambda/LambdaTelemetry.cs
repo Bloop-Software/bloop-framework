@@ -101,6 +101,8 @@ public static class LambdaTelemetryExtensions
                 .WriteTo.Console()
                 .CreateLogger();
 
+            var databaseCommandLevel = LambdaLogging.DatabaseCommandLevel(configuration);
+
             services.AddLogging(logging =>
             {
                 logging.ClearProviders();
@@ -113,6 +115,13 @@ public static class LambdaTelemetryExtensions
                         options.IncludeFormattedMessage = true;
                         options.AddOtlpExporter(ConfigureExporter);
                     });
+
+                // A provider's own rule outranks one made for every provider, and the
+                // console's lets everything through, so the rule is made for each by name.
+                logging.AddFilter(LambdaLogging.DatabaseCommandCategory, databaseCommandLevel);
+                logging.AddFilter<Serilog.Extensions.Logging.SerilogLoggerProvider>(
+                    LambdaLogging.DatabaseCommandCategory, databaseCommandLevel);
+                logging.AddFilter<OpenTelemetryLoggerProvider>(LambdaLogging.DatabaseCommandCategory, databaseCommandLevel);
             });
 
             if (useOtlp)
@@ -126,7 +135,7 @@ public static class LambdaTelemetryExtensions
 
                 services.AddSingleton(_ => Sdk.CreateMeterProviderBuilder()
                     .ConfigureResource(resource => resource.AddService(serviceName))
-                    .AddHttpClientInstrumentation()
+                    .AddHttpClientMetrics()
                     .AddOtlpExporter(ConfigureExporter)
                     .Build());
             }
@@ -134,5 +143,42 @@ public static class LambdaTelemetryExtensions
             services.AddSingleton<LambdaTelemetry>();
             return services;
         }
+    }
+
+    extension(MeterProviderBuilder metrics)
+    {
+        // The HTTP client's own measurements, and those of the name lookups under them. A
+        // lookup is labelled with the name looked up, and some names are chosen by users (a
+        // calendar feed's host), so each would become a series of its own: lookups are kept
+        // without the name. Requests to such addresses are measured apart from these by
+        // PublicInternetHttpHandler, so the hosts labelling requests here are the fixed ones
+        // the platform itself calls.
+        internal MeterProviderBuilder AddHttpClientMetrics() =>
+            metrics
+                .AddHttpClientInstrumentation()
+                .AddView("dns.lookup.duration", new MetricStreamConfiguration { TagKeys = ["error.type"] });
+    }
+}
+
+// Entity Framework logs every command it runs, with its text, at Information. That is
+// several entries for each request, far more than everything else a request logs, and
+// logs are paid for by volume, so commands are logged from Warning unless a deployment
+// asks for more while something is being looked into.
+public static class LambdaLogging
+{
+    public const string DatabaseCommandLevelSetting = "Bloop:Logging:DatabaseCommandLevel";
+
+    internal const string DatabaseCommandCategory = "Microsoft.EntityFrameworkCore.Database.Command";
+
+    internal static LogLevel DatabaseCommandLevel(IConfiguration configuration)
+    {
+        var setting = configuration[DatabaseCommandLevelSetting];
+        if (string.IsNullOrWhiteSpace(setting))
+            return LogLevel.Warning;
+
+        return Enum.TryParse<LogLevel>(setting, ignoreCase: true, out var level) && Enum.IsDefined(level)
+            ? level
+            : throw new InvalidOperationException(
+                $"{DatabaseCommandLevelSetting} must be one of {string.Join(", ", Enum.GetNames<LogLevel>())}");
     }
 }

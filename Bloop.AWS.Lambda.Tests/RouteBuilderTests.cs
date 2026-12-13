@@ -120,6 +120,32 @@ public class RouteBuilderTests
         Assert.Contains("already mapped as 'GET /tasks/{id}'", ex.Message);
     }
 
+    [Theory]
+    [InlineData("GET", true)]
+    [InlineData("HEAD", true)]
+    [InlineData("POST", false)]
+    [InlineData("PUT", false)]
+    [InlineData("PATCH", false)]
+    [InlineData("DELETE", false)]
+    public void Map_OnlyGetAndHead_OnlyRead(string method, bool onlyReads)
+    {
+        var routes = new RouteBuilder().Map(method, "/tasks", Noop);
+
+        Assert.Equal(onlyReads, routes.Match(method, ["tasks"]).Route!.OnlyReads);
+    }
+
+    [Fact]
+    public void GetThatWrites_IsAGetThatDoesNotOnlyRead()
+    {
+        var routes = new RouteBuilder().GetThatWrites("/tasks/{id}/accept", Noop);
+
+        var route = routes.Match("GET", ["tasks", "1", "accept"]).Route!;
+
+        Assert.False(route.OnlyReads);
+        Assert.Equal(["GET /tasks/{id}/accept"], routes.Keys);
+        Assert.Throws<InvalidOperationException>(() => routes.Get("/tasks/{id}/accept", Noop));
+    }
+
     [Fact]
     public void Map_SameTemplateForAnotherMethod_IsAllowed()
     {

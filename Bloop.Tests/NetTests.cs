@@ -1,5 +1,6 @@
 using Bloop.Extensions;
 using Bloop.Net;
+using System.Diagnostics.Metrics;
 using System.Net;
 using Xunit;
 
@@ -77,6 +78,48 @@ public class PublicInternetHttpHandlerTests
         using var handler = PublicInternetHttpHandler.Create();
 
         Assert.False(handler.UseCookies);
+    }
+
+    // The two requests go to ports nothing else here asks for, so each is told apart by
+    // the port its measurements are labelled with.
+    [Fact]
+    public async Task Request_IsMeasuredApartFromOtherClients_SoAnAddressAUserChoseLabelsNoSharedMetric()
+    {
+        var measured = new List<(string Meter, int Port)>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, source) =>
+        {
+            if (instrument.Meter.Name is "System.Net.Http" or PublicInternetHttpHandler.MeterName)
+                source.EnableMeasurementEvents(instrument);
+        };
+        void Record(Instrument instrument, ReadOnlySpan<KeyValuePair<string, object?>> tags)
+        {
+            foreach (var tag in tags)
+            {
+                if (tag is { Key: "server.port", Value: int port })
+                {
+                    lock (measured)
+                        measured.Add((instrument.Meter.Name, port));
+                }
+            }
+        }
+        listener.SetMeasurementEventCallback<double>((instrument, _, tags, _) => Record(instrument, tags));
+        listener.SetMeasurementEventCallback<long>((instrument, _, tags, _) => Record(instrument, tags));
+        listener.Start();
+
+        using var guarded = new HttpClient(PublicInternetHttpHandler.Create(TimeSpan.FromSeconds(2)));
+        using var plain = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => guarded.GetAsync("http://127.0.0.1:2/", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => plain.GetAsync("http://127.0.0.1:3/", TestContext.Current.CancellationToken));
+
+        lock (measured)
+        {
+            Assert.Contains(("System.Net.Http", 3), measured);
+            Assert.Contains((PublicInternetHttpHandler.MeterName, 2), measured);
+            Assert.DoesNotContain(("System.Net.Http", 2), measured);
+        }
     }
 }
 

@@ -195,6 +195,7 @@ public static class LambdaHostServiceCollectionExtensions
             services.TryAddScoped<RequestContext>();
             services.TryAddScoped<IRequestContext>(provider => provider.GetRequiredService<RequestContext>());
             services.TryAddSingleton(TimeProvider.System);
+            services.AddOriginOptions();
             return services;
         }
     }

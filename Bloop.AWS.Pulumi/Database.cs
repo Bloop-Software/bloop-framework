@@ -7,6 +7,12 @@ namespace Bloop.AWS.Deploy;
 // Protect makes AWS refuse to delete the instance. SkipFinalSnapshot decides what is left
 // once it is deleted: nothing, or a snapshot of the data as it was. They are separate so
 // that lifting the protection to retire a database does not also throw its data away.
+// Storage starts at StorageGb and RDS adds to it as it fills, up to MaxStorageGb, so that a
+// full disk does not stop every write. LogConnections records each login in the
+// database's log, which needs a restart of an instance that is already running.
+// ReadReplica adds a second instance that follows the first, for reads that can do with
+// data a moment old. With AlarmTopicArn, the topic is told when less than
+// LowStorageAlarmGb is free.
 public sealed record DatabaseArgs(
     string Prefix,
     string DatabaseName,
@@ -17,14 +23,21 @@ public sealed record DatabaseArgs(
     bool Protect = true,
     int BackupRetentionDays = 7,
     int MaxPoolSize = 2,
-    bool SkipFinalSnapshot = false);
+    bool SkipFinalSnapshot = false,
+    int MaxStorageGb = 100,
+    int LogRetentionDays = 90,
+    bool LogConnections = false,
+    bool ReadReplica = false,
+    Input<string>? AlarmTopicArn = null,
+    int LowStorageAlarmGb = 5);
 
 // ConnectionString carries no user or password. Those live in the secret RDS manages,
 // which the functions read at start-up.
 public sealed record DatabaseResult(
     Aws.Rds.Instance Instance,
     Output<string> MasterSecretArn,
-    Output<string> ConnectionString);
+    Output<string> ConnectionString,
+    Aws.Rds.Instance? Replica = null);
 
 // A private, encrypted PostgreSQL instance whose master password RDS generates, stores
 // in Secrets Manager and rotates.
@@ -32,8 +45,40 @@ public static class Database
 {
     public const string MasterUser = "postgres";
 
+    private const string EngineVersion = "16";
+
+    private const string LogType = "postgresql";
+
     public static DatabaseResult Create(DatabaseArgs args, CustomResourceOptions? options = null)
     {
+        if (args.MaxStorageGb <= args.StorageGb)
+            throw new ArgumentException(
+                $"The most storage the database may grow to must be above the {args.StorageGb} GB it starts with, not {args.MaxStorageGb}",
+                nameof(args));
+
+        var identifier = $"{args.Prefix}-database";
+
+        // RDS would create this group itself, and keep what is in it for ever.
+        var logs = new Aws.CloudWatch.LogGroup("database-logs", new Aws.CloudWatch.LogGroupArgs
+        {
+            Name = $"/aws/rds/instance/{identifier}/{LogType}",
+            RetentionInDays = args.LogRetentionDays,
+        }, options);
+
+        var parameters = args.LogConnections
+            ? new Aws.Rds.ParameterGroup("database-parameters", new Aws.Rds.ParameterGroupArgs
+            {
+                Name = identifier,
+                Family = $"postgres{EngineVersion}",
+                Description = "Records each login to the database",
+                Parameters =
+                {
+                    new Aws.Rds.Inputs.ParameterGroupParameterArgs { Name = "log_connections", Value = "1" },
+                    new Aws.Rds.Inputs.ParameterGroupParameterArgs { Name = "log_disconnections", Value = "1" },
+                },
+            }, options)
+            : null;
+
         var subnetGroup = new Aws.Rds.SubnetGroup("database-subnets", new Aws.Rds.SubnetGroupArgs
         {
             Name = $"{args.Prefix}-database",
@@ -42,12 +87,13 @@ public static class Database
 
         var instanceArgs = new Aws.Rds.InstanceArgs
         {
-            Identifier = $"{args.Prefix}-database",
+            Identifier = identifier,
             Engine = "postgres",
-            EngineVersion = "16",
+            EngineVersion = EngineVersion,
             AutoMinorVersionUpgrade = true,
             InstanceClass = args.InstanceClass,
             AllocatedStorage = args.StorageGb,
+            MaxAllocatedStorage = args.MaxStorageGb,
             StorageType = "gp3",
             StorageEncrypted = true,
             DbName = args.DatabaseName,
@@ -61,7 +107,11 @@ public static class Database
             CopyTagsToSnapshot = true,
             DeletionProtection = args.Protect,
             SkipFinalSnapshot = args.SkipFinalSnapshot,
+            EnabledCloudwatchLogsExports = { LogType },
         };
+
+        if (parameters != null)
+            instanceArgs.ParameterGroupName = parameters.Name;
 
         if (!args.SkipFinalSnapshot)
         {
@@ -73,13 +123,50 @@ public static class Database
             instanceArgs.FinalSnapshotIdentifier = Output.Format($"{args.Prefix}-database-final-{incarnation.Hex}");
         }
 
-        var instance = new Aws.Rds.Instance("database", instanceArgs, options);
+        var instance = new Aws.Rds.Instance("database", instanceArgs, Dependencies.After(options, logs));
 
         var connectionString = Output.Format(
             $"Host={instance.Address};Port={instance.Port};Database={args.DatabaseName};SSL Mode=Require;Maximum Pool Size={args.MaxPoolSize}");
 
         var masterSecretArn = instance.MasterUserSecrets.Apply(secrets => secrets[0].SecretArn!);
 
-        return new DatabaseResult(instance, masterSecretArn, connectionString);
+        if (args.AlarmTopicArn != null)
+        {
+            Alerts.Alarm(args.Prefix, args.AlarmTopicArn, new AlarmArgs(
+                "database-storage",
+                $"The database has less than {args.LowStorageAlarmGb} GB free. It grows by itself up to {args.MaxStorageGb} GB, and every write fails once it is full.",
+                "AWS/RDS",
+                "FreeStorageSpace",
+                "LessThanThreshold",
+                args.LowStorageAlarmGb * 1024d * 1024 * 1024,
+                new Dictionary<string, Input<string>> { ["DBInstanceIdentifier"] = instance.Identifier },
+                Statistic: "Minimum"), options);
+        }
+
+        return new DatabaseResult(
+            instance, masterSecretArn, connectionString, args.ReadReplica ? CreateReplica(args, instance, parameters, options) : null);
+    }
+
+    // The replica is a copy: it shares the first instance's credentials and subnets, and
+    // nothing is lost when it is deleted, so it is neither protected nor snapshotted.
+    private static Aws.Rds.Instance CreateReplica(
+        DatabaseArgs args, Aws.Rds.Instance source, Aws.Rds.ParameterGroup? parameters, CustomResourceOptions? options)
+    {
+        var replicaArgs = new Aws.Rds.InstanceArgs
+        {
+            Identifier = $"{args.Prefix}-database-replica",
+            ReplicateSourceDb = source.Identifier,
+            InstanceClass = args.InstanceClass,
+            MaxAllocatedStorage = args.MaxStorageGb,
+            AutoMinorVersionUpgrade = true,
+            VpcSecurityGroupIds = { args.Network.DatabaseSecurityGroup.Id },
+            PubliclyAccessible = false,
+            SkipFinalSnapshot = true,
+        };
+
+        if (parameters != null)
+            replicaArgs.ParameterGroupName = parameters.Name;
+
+        return new Aws.Rds.Instance("database-replica", replicaArgs, options);
     }
 }

@@ -7,9 +7,11 @@ namespace Bloop.Client;
 
 // Where the API lives. Held separately from HttpClient so the address can be changed
 // at run time, for example from a settings screen.
-public sealed class ApiEndpoint
+public sealed class ApiEndpoint(TimeProvider? timeProvider = null)
 {
     private Uri? _baseAddress;
+
+    public FreshReads FreshReads { get; } = new(timeProvider ?? TimeProvider.System);
 
     public Uri BaseAddress
     {
@@ -20,6 +22,32 @@ public sealed class ApiEndpoint
     public bool IsConfigured => _baseAddress != null;
 
     public Uri Resolve(string path) => new(BaseAddress, path.TrimStart('/'));
+}
+
+// A server may answer what only reads from a copy of its data that is a moment behind.
+// For a short while after this device changed something there, or heard that something
+// changed, its reads ask for the latest instead, so that what was just done is in what
+// comes back. Shared by every client of one endpoint.
+public sealed class FreshReads(TimeProvider timeProvider)
+{
+    public const string Header = "Bloop-Fresh-Read";
+    public const string Requested = "1";
+
+    // Longer than a copy is normally behind and than a screen waits before it reads
+    // again after a change, and short enough that most reads still go to the copy.
+    public static readonly TimeSpan Window = TimeSpan.FromSeconds(5);
+
+    private long _startedAt;
+    private int _started;
+
+    public bool AreWanted =>
+        Volatile.Read(ref _started) == 1 && timeProvider.GetElapsedTime(Volatile.Read(ref _startedAt)) < Window;
+
+    public void Begin()
+    {
+        Volatile.Write(ref _startedAt, timeProvider.GetTimestamp());
+        Volatile.Write(ref _started, 1);
+    }
 }
 
 // The server answered, but not with success. Code is the server's stable name for the
@@ -41,6 +69,9 @@ public class ApiException(HttpStatusCode statusCode, string detail, string? code
 // time. Cancellation by the caller's own token still throws OperationCanceledException.
 public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint, OfflineCopies? offline = null)
 {
+    // For word of a change that reached this device by another way than a request.
+    protected void BeginFreshReads() => endpoint.FreshReads.Begin();
+
     protected Task<TResponse> GetAsync<TResponse>(
         string path, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken = default) =>
         SendAsync(() => new HttpRequestMessage(HttpMethod.Get, endpoint.Resolve(path)), responseType, cancellationToken);
@@ -138,16 +169,28 @@ public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint,
         Func<HttpRequestMessage> createRequest, CancellationToken cancellationToken)
     {
         HttpResponseMessage response;
+        var onlyReads = true;
 
         try
         {
             using var request = createRequest();
+            onlyReads = request.Method == HttpMethod.Get || request.Method == HttpMethod.Head;
+            if (onlyReads && endpoint.FreshReads.AreWanted)
+                request.Headers.TryAddWithoutValidation(FreshReads.Header, FreshReads.Requested);
+
             response = await httpClient.SendAsync(request, cancellationToken);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // HttpClient reports its own timeout as a cancellation.
             throw new HttpRequestException("The server did not respond in time");
+        }
+        finally
+        {
+            // However it ended: a change that was refused is followed by a look at what
+            // is there now, and one that went unanswered may have been made all the same.
+            if (!onlyReads)
+                endpoint.FreshReads.Begin();
         }
 
         if (response.IsSuccessStatusCode)
