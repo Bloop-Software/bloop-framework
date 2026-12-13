@@ -7,7 +7,9 @@ namespace Bloop.Client.Browser;
 // signin-callback.html, which reports the answer on a channel only pages of the app's
 // origin share. The app keeps running meanwhile, and the code is no use to anyone without
 // the verifier the app holds. The server must list the callback page in
-// Core:Auth:AllowedClientRedirectUrls.
+// Core:Auth:AllowedClientRedirectUrls. Every flow the app sends through the browser,
+// consent to something as much as sign-in, comes back to that one page; the state each
+// waits for, which names its kind, is what tells their answers apart.
 [SupportedOSPlatform("browser")]
 public sealed class PopupAuthBrowser(TimeSpan? timeout = null) : IAuthBrowser
 {
@@ -20,6 +22,9 @@ public sealed class PopupAuthBrowser(TimeSpan? timeout = null) : IAuthBrowser
 
     public static string CallbackAddress(string origin) => origin.TrimEnd('/') + CallbackPath;
 
+    // The page has one sign-in window and one channel, whichever flow is using them.
+    private static Session? _open;
+
     public Task<IAuthBrowserSession> BeginAsync(CancellationToken cancellationToken = default)
     {
         // This runs before the sign-in's first request to the server, while the click that
@@ -27,27 +32,42 @@ public sealed class PopupAuthBrowser(TimeSpan? timeout = null) : IAuthBrowser
         if (!BrowserInterop.OpenSignInWindow())
             throw new ClientFailureException(ApiErrorCodes.SignInWindowBlocked, "The browser blocked the sign-in window");
 
-        return Task.FromResult<IAuthBrowserSession>(new Session(CallbackAddress(BrowserInterop.Origin()), _timeout));
+        // A flow begun while another waits has just taken the window from it. The earlier
+        // one ends as though the person had closed it, and leaves the window and the
+        // channel to the flow that now has them.
+        _open?.GiveWay();
+        return Task.FromResult<IAuthBrowserSession>(_open = new Session(CallbackAddress(BrowserInterop.Origin()), _timeout));
     }
 
     private sealed class Session(string redirectUri, TimeSpan timeout) : IAuthBrowserSession
     {
+        private readonly TaskCompletionSource<IReadOnlyDictionary<string, string>> _answer =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         private bool _finished;
+        private bool _gaveWay;
 
         public string RedirectUri => redirectUri;
+
+        public void GiveWay()
+        {
+            _gaveWay = true;
+            _answer.TrySetCanceled();
+        }
 
         public async Task<IReadOnlyDictionary<string, string>> OpenAndWaitAsync(
             string address, string expectedState, CancellationToken cancellationToken = default)
         {
             var uri = AuthBrowserAddress.Validate(address);
-            var answer = new TaskCompletionSource<IReadOnlyDictionary<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (_gaveWay)
+                throw new OperationCanceledException("Another flow took the sign-in window");
 
-            // An answer for another sign-in, perhaps from another tab, is ignored.
+            // An answer for another flow, perhaps from another tab, is ignored.
             BrowserInterop.ListenForSignIn(query =>
             {
                 var parameters = Parse(query);
                 if (parameters.TryGetValue("state", out var state) && state == expectedState)
-                    answer.TrySetResult(parameters);
+                    _answer.TrySetResult(parameters);
             });
 
             try
@@ -60,26 +80,33 @@ public sealed class PopupAuthBrowser(TimeSpan? timeout = null) : IAuthBrowser
 
                 try
                 {
-                    var result = await answer.Task.WaitAsync(timeoutSource.Token);
+                    var result = await _answer.Task.WaitAsync(timeoutSource.Token);
                     _finished = true;
                     return result;
                 }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_gaveWay)
                 {
                     throw new TimeoutException("The sign-in was not finished in time");
                 }
             }
             finally
             {
-                BrowserInterop.StopListeningForSignIn();
+                if (!_gaveWay)
+                    BrowserInterop.StopListeningForSignIn();
             }
         }
 
         public ValueTask DisposeAsync()
         {
+            if (_gaveWay)
+                return ValueTask.CompletedTask;
+
             BrowserInterop.StopListeningForSignIn();
             if (!_finished)
                 BrowserInterop.CloseSignInWindow();
+
+            if (_open == this)
+                _open = null;
 
             return ValueTask.CompletedTask;
         }
