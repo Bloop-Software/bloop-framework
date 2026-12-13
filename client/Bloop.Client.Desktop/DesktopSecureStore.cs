@@ -21,12 +21,64 @@ public static class DesktopSecureStore
         return new FileSecureStore(applicationName);
     }
 
+    // On Windows this is the local folder, which stays on the computer. The roaming one
+    // follows a domain user to every computer they sign in to and to the server that keeps
+    // their profile, and the session and the offline copies with their key would go with
+    // it. Elsewhere the two are not told apart in that way, and the folder stays where it was.
     internal static string DataDirectory(string applicationName)
     {
         var directory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), applicationName);
+
+        if (OperatingSystem.IsWindows())
+        {
+            var roaming = directory;
+            directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), applicationName);
+            MoveAcross(roaming, directory);
+        }
+
         Directory.CreateDirectory(directory);
         return directory;
+    }
+
+    // Brings what an earlier version kept in one folder into the other, so that an install
+    // from before the change stays signed in and keeps its preferences, and nothing of it
+    // is left behind to roam. Where both hold a file, the one already across is kept. What
+    // cannot be moved stays for the next start: the app then starts as a new install would.
+    internal static void MoveAcross(string from, string to)
+    {
+        if (!Directory.Exists(from))
+            return;
+
+        try
+        {
+            MoveFolder(from, to);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    // File by file, because a folder cannot be moved whole to another drive, which is where
+    // a redirected roaming folder may be.
+    private static void MoveFolder(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+
+        foreach (var file in Directory.GetFiles(from))
+        {
+            var target = Path.Combine(to, Path.GetFileName(file));
+            if (File.Exists(target))
+                File.Delete(file);
+            else
+                File.Move(file, target);
+        }
+
+        foreach (var folder in Directory.GetDirectories(from))
+            MoveFolder(folder, Path.Combine(to, Path.GetFileName(folder)));
+
+        Directory.Delete(from);
     }
 
     internal static string FileNameFor(string key) =>

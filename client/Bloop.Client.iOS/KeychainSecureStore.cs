@@ -1,13 +1,46 @@
 using Foundation;
 using Security;
+using UIKit;
 
 namespace Bloop.Client.iOS;
 
 // Small secrets in the Keychain. They stay on this device: they are neither synced to
 // other devices nor restored onto a new one, and they can be read once the device has
 // been unlocked after starting, so a refresh can happen while the app is in the background.
-public sealed class KeychainSecureStore(string service) : ISecureStore
+//
+// The Keychain keeps them when the app is deleted, and the app's preferences go with the
+// app. So the first store made by an install removes what an earlier install left, and
+// notes in the preferences that it has: deleting the app signs it out.
+public sealed class KeychainSecureStore : ISecureStore
 {
+    private readonly string _service;
+
+    public KeychainSecureStore(string service)
+    {
+        _service = service;
+        ForgetAnEarlierInstall();
+    }
+
+    private void ForgetAnEarlierInstall()
+    {
+        var defaults = NSUserDefaults.StandardUserDefaults;
+        var marker = $"{_service}.keychain-in-use";
+        if (defaults.BoolForKey(marker))
+            return;
+
+        // Until the device has been unlocked the preferences read as empty, though this
+        // install may have noted its use long ago: nothing is removed on the strength of
+        // that, and the question is asked again at the next start.
+        var unlocked = false;
+        defaults.InvokeOnMainThread(() => unlocked = UIApplication.SharedApplication.ProtectedDataAvailable);
+        if (!unlocked)
+            return;
+
+        var status = SecKeyChain.Remove(new SecRecord(SecKind.GenericPassword) { Service = _service });
+        if (status is SecStatusCode.Success or SecStatusCode.ItemNotFound)
+            defaults.SetBool(true, marker);
+    }
+
     public Task<string?> GetAsync(string key)
     {
         var data = SecKeyChain.QueryAsData(Record(key), false, out var status);
@@ -45,5 +78,5 @@ public sealed class KeychainSecureStore(string service) : ISecureStore
         return Task.CompletedTask;
     }
 
-    private SecRecord Record(string key) => new(SecKind.GenericPassword) { Service = service, Account = key };
+    private SecRecord Record(string key) => new(SecKind.GenericPassword) { Service = _service, Account = key };
 }

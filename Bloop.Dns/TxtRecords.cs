@@ -15,34 +15,73 @@ public interface ITxtRecordLookup
 }
 
 // Asks the resolvers the host is configured with, fresh each time: a record someone has
-// just added must not be hidden by an answer cached before they added it.
+// just added must not be hidden by an answer cached before they added it. The name looked
+// up is whatever a user asked about, and its name servers may never answer, so each
+// resolver is given a short time and one more try, and the lookup as a whole a deadline
+// however many resolvers there are.
 public sealed class DnsTxtRecordLookup : ITxtRecordLookup
 {
-    private readonly LookupClient _client = new(new LookupClientOptions
+    public static readonly TimeSpan QueryTimeout = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
+
+    private readonly Func<string, CancellationToken, Task<IReadOnlyList<string>>> _resolve;
+    private readonly TimeSpan _deadline;
+
+    public DnsTxtRecordLookup() : this(Resolver(), Deadline)
     {
-        UseCache = false,
-        Timeout = TimeSpan.FromSeconds(5),
-        Retries = 2,
-        ThrowDnsErrors = false,
-        ContinueOnDnsError = true,
-    });
+    }
+
+    internal DnsTxtRecordLookup(Func<string, CancellationToken, Task<IReadOnlyList<string>>> resolve, TimeSpan deadline)
+    {
+        _resolve = resolve;
+        _deadline = deadline;
+    }
 
     public async Task<IReadOnlyList<string>> FindAsync(string name, CancellationToken cancellationToken = default)
     {
-        IDnsQueryResponse response;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(_deadline);
+
         try
         {
-            response = await _client.QueryAsync(name, QueryType.TXT, cancellationToken: cancellationToken);
+            // Waited on as well as cancelled, so the deadline holds even if the resolver is
+            // slow to notice it.
+            return await _resolve(name, deadline.Token).WaitAsync(deadline.Token);
         }
-        catch (DnsResponseException exception)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new DnsLookupException($"Looking up TXT records for {name} failed", exception);
+            throw new DnsLookupException($"Looking up TXT records for {name} took too long");
         }
+    }
 
-        if (response.HasError && response.Header.ResponseCode != DnsHeaderResponseCode.NotExistentDomain)
-            throw new DnsLookupException($"Looking up TXT records for {name} failed: {response.ErrorMessage}");
+    private static Func<string, CancellationToken, Task<IReadOnlyList<string>>> Resolver()
+    {
+        var client = new LookupClient(new LookupClientOptions
+        {
+            UseCache = false,
+            Timeout = QueryTimeout,
+            Retries = 1,
+            ThrowDnsErrors = false,
+            ContinueOnDnsError = true,
+        });
 
-        return response.Answers.TxtRecords().Select(r => string.Concat(r.Text)).ToList();
+        return async (name, cancellationToken) =>
+        {
+            IDnsQueryResponse response;
+            try
+            {
+                response = await client.QueryAsync(name, QueryType.TXT, cancellationToken: cancellationToken);
+            }
+            catch (DnsResponseException exception)
+            {
+                throw new DnsLookupException($"Looking up TXT records for {name} failed", exception);
+            }
+
+            if (response.HasError && response.Header.ResponseCode != DnsHeaderResponseCode.NotExistentDomain)
+                throw new DnsLookupException($"Looking up TXT records for {name} failed: {response.ErrorMessage}");
+
+            return response.Answers.TxtRecords().Select(r => string.Concat(r.Text)).ToList();
+        };
     }
 }
 

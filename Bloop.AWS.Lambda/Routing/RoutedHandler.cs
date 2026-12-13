@@ -2,6 +2,8 @@ using Amazon.Lambda.APIGatewayEvents;
 using Amazon.Lambda.Core;
 using Amazon.Lambda.Serialization.SystemTextJson;
 using Bloop.WebApi;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using System.Net;
 
 namespace Bloop.AWS.Lambda.Routing;
@@ -31,6 +33,8 @@ public abstract class RoutedHandler : LambdaHost
     public async Task<APIGatewayHttpApiV2ProxyResponse> HandleAsync(
         GatewayEvent request, ILambdaContext context, CancellationToken cancellationToken)
     {
+        RouteMatch? match = null;
+
         try
         {
             return await InvokeAsync(
@@ -38,18 +42,32 @@ public abstract class RoutedHandler : LambdaHost
                 cancellationToken,
                 requestContext =>
                 {
-                    requestContext.IpAddress = request.ResolvedSourceIp;
+                    // Before anything is decided or resolved for the request: one that came
+                    // round the front is given the refusal and nothing else.
+                    var front = RootServices.GetService<IOptions<OriginOptions>>()?.Value is { IsOn: true } origin ? origin : null;
+                    if (front?.IsCarriedBy(request) == false)
+                        throw new WebApiException(HttpStatusCode.Forbidden, "Forbidden");
+
+                    requestContext.IpAddress =
+                        (front == null ? null : OriginOptions.CallerAddress(request)) ?? request.ResolvedSourceIp;
                     requestContext.UserAgent = request.GetHeader("User-Agent");
+
+                    // Decided here, before the request resolves anything else from its scope:
+                    // what is resolved may depend on it, as where data is read from does.
+                    match = request.ResolvedMethod is { } method
+                        ? GetRoutes().Match(method, request.ResolveRouteSegments())
+                        : null;
+                    requestContext.AcceptsStaleReads = match?.Route is { OnlyReads: true }
+                        && request.GetHeader(FreshRead.Header)?.Trim() != FreshRead.Requested;
                 },
                 async (services, invocationCancelled) =>
                 {
                     var method = request.ResolvedMethod
                         ?? throw new WebApiException("Request method is missing");
 
-                    var match = GetRoutes().Match(method, request.ResolveRouteSegments());
-                    if (match.Route == null)
+                    if (match?.Route == null)
                     {
-                        throw match.PathMatched
+                        throw match is { PathMatched: true }
                             ? new WebApiException(HttpStatusCode.MethodNotAllowed, "Method not allowed")
                             : new WebApiException(HttpStatusCode.NotFound, "Not found");
                     }

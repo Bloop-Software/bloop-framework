@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Bloop\Bloop.csproj" />
+    <ProjectReference Include="..\Bloop.Dns\Bloop.Dns.csproj" />
   </ItemGroup>
 
 </Project>
