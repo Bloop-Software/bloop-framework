@@ -24,6 +24,14 @@ public static class EventApis
     private const string Iam = "AWS_IAM";
     private const string Lambda = "AWS_LAMBDA";
 
+    // AppSync keeps an authorizer's answer by the token it was given, and nothing says the
+    // operation or the channel is part of what it is kept under. The same token is sent to
+    // connect, which any signed-in person may, and to subscribe, which they may only on a
+    // channel of their own, so a kept yes to the first could stand in for the second on
+    // someone else's channel. Each answer is therefore used once. Keeping answers would not
+    // spare the function a flood of made-up tokens either, as no two of those are the same.
+    public const int AuthorizerResultTtlSeconds = 0;
+
     public static EventApiResult Create(EventApiArgs args, CustomResourceOptions? options = null)
     {
         var api = new Aws.AppSync.Api("events", new Aws.AppSync.ApiArgs
@@ -40,7 +48,7 @@ public static class EventApis
                         LambdaAuthorizerConfig = new Aws.AppSync.Inputs.ApiEventConfigAuthProviderLambdaAuthorizerConfigArgs
                         {
                             AuthorizerUri = args.Authorizer.InvokeArn,
-                            AuthorizerResultTtlInSeconds = 0,
+                            AuthorizerResultTtlInSeconds = AuthorizerResultTtlSeconds,
                         },
                     },
                 },

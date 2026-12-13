@@ -45,7 +45,9 @@ public sealed record SiteFile(string Key, Input<string>? Content, string Content
 // Rewrites maps a path prefix to the file served for every path under it, such as
 // "/invite/" to "/invite.html" for a page that reads the rest of the path itself.
 // FolderIndexes serves /pricing/ and /pricing from /pricing/index.html. NotFoundPage is
-// served, with status 404, for any path that has no file.
+// served, with status 404, for any path that has no file. ContentSecurityPolicy is sent
+// with every response, beside the usual security headers, and stops the site being shown
+// in a frame anywhere.
 public sealed record StaticSiteArgs(
     string Prefix,
     string Name,
@@ -54,7 +56,8 @@ public sealed record StaticSiteArgs(
     IReadOnlyList<SiteFile> Files,
     IReadOnlyDictionary<string, string>? Rewrites = null,
     bool FolderIndexes = false,
-    string? NotFoundPage = null);
+    string? NotFoundPage = null,
+    Input<string>? ContentSecurityPolicy = null);
 
 public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3.Bucket Bucket)
 {
@@ -121,7 +124,9 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
             AllowedMethods = { "GET", "HEAD" },
             CachedMethods = { "GET", "HEAD" },
             CachePolicyId = CachingOptimizedPolicyId,
-            ResponseHeadersPolicyId = SecurityHeadersPolicyId,
+            ResponseHeadersPolicyId = args.ContentSecurityPolicy == null
+                ? SecurityHeadersPolicyId
+                : SecurityHeaders(args, args.ContentSecurityPolicy, options).Id,
             Compress = true,
         };
 
@@ -201,6 +206,43 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
 
         return new StaticSite(distribution, bucket);
     }
+
+    // What the managed policy sends, with the content policy added. Each header replaces
+    // whatever the origin sent, which for a bucket is nothing.
+    private static Aws.CloudFront.ResponseHeadersPolicy SecurityHeaders(
+        StaticSiteArgs args, Input<string> contentSecurityPolicy, CustomResourceOptions? options) =>
+        new($"{args.Name}-headers", new Aws.CloudFront.ResponseHeadersPolicyArgs
+        {
+            Name = $"{args.Prefix}-{args.Name}-headers",
+            Comment = $"Security headers of the {args.Name} site",
+            SecurityHeadersConfig = new Aws.CloudFront.Inputs.ResponseHeadersPolicySecurityHeadersConfigArgs
+            {
+                ContentSecurityPolicy = new Aws.CloudFront.Inputs.ResponseHeadersPolicySecurityHeadersConfigContentSecurityPolicyArgs
+                {
+                    ContentSecurityPolicy = contentSecurityPolicy,
+                    Override = true,
+                },
+                ContentTypeOptions = new Aws.CloudFront.Inputs.ResponseHeadersPolicySecurityHeadersConfigContentTypeOptionsArgs
+                {
+                    Override = true,
+                },
+                FrameOptions = new Aws.CloudFront.Inputs.ResponseHeadersPolicySecurityHeadersConfigFrameOptionsArgs
+                {
+                    FrameOption = "DENY",
+                    Override = true,
+                },
+                ReferrerPolicy = new Aws.CloudFront.Inputs.ResponseHeadersPolicySecurityHeadersConfigReferrerPolicyArgs
+                {
+                    ReferrerPolicy = "strict-origin-when-cross-origin",
+                    Override = true,
+                },
+                StrictTransportSecurity = new Aws.CloudFront.Inputs.ResponseHeadersPolicySecurityHeadersConfigStrictTransportSecurityArgs
+                {
+                    AccessControlMaxAgeSec = 31536000,
+                    Override = true,
+                },
+            },
+        }, options);
 
     public static string ReadPolicy(string bucketArn, string distributionArn) => JsonSerializer.Serialize(new
     {
