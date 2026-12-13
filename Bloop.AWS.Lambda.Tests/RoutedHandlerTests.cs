@@ -57,6 +57,10 @@ public class RoutedHandlerTests
             routes.Get("/items/health", _ =>
                 Task.FromResult(ApiResult.Content(HttpStatusCode.OK, "text/plain", "ok")));
 
+            routes.Get("/items/cookie", request =>
+                Task.FromResult(ApiResult.Ok(new { Value = request.Cookie("pick") })
+                    .WithCookie("pick=new; Path=/; HttpOnly")));
+
             routes.Get("/items/teapot", _ =>
                 throw new WebApiException((HttpStatusCode)418, "I am a teapot"));
 
@@ -244,6 +248,39 @@ public class RoutedHandlerTests
 
         Assert.Equal("text/plain", response.Headers["Content-Type"]);
         Assert.Equal("ok", response.Body);
+    }
+
+    [Fact]
+    public async Task Handle_CookiesOfAV2Event_AreRead_AndCookiesSetAreReturnedApartFromTheHeaders()
+    {
+        var request = Event("GET", "/items/cookie");
+        request.Cookies = ["other=1", "pick=chosen"];
+
+        var response = await Send(new ItemsHandler(), request);
+
+        Assert.Equal("chosen", Json(response).GetProperty("value").GetString());
+        Assert.Equal(["pick=new; Path=/; HttpOnly"], response.Cookies);
+        Assert.DoesNotContain(response.Headers.Keys, k => k.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData("pick=chosen", "chosen")]
+    [InlineData("other=1; pick=chosen; last=2", "chosen")]
+    [InlineData("picked=no; pick=", "")]
+    [InlineData("other=1", null)]
+    public async Task Handle_CookieHeaderOfAV1Event_IsReadWhenThereAreNoV2Cookies(string header, string? expected)
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/items/cookie", headers: new() { ["Cookie"] = header }));
+
+        Assert.Equal(expected, Json(response).GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public async Task Handle_NoCookiesSet_LeavesTheResponsesCookiesOut()
+    {
+        var response = await Send(new ItemsHandler(), Event("GET", "/items/health"));
+
+        Assert.Null(response.Cookies);
     }
 
     [Fact]

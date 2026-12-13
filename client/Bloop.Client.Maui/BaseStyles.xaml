@@ -1,0 +1,214 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- The look an app's pages share, which the shared views also use: an app merges this into
+     its own resources. Pages use the platform's own controls, so most of this is colour and
+     spacing; the grouped rows follow iOS's settings pages, which read well on every platform. -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+                    xmlns:maui="clr-namespace:Bloop.Client.Maui"
+                    x:Class="Bloop.Client.Maui.BaseStyles">
+
+  <maui:IsNullConverter x:Key="IsNull" />
+  <maui:IsNotNullConverter x:Key="IsNotNull" />
+  <maui:NotConverter x:Key="Not" />
+  <maui:IsEmptyConverter x:Key="IsEmpty" />
+  <maui:IsNotEmptyConverter x:Key="IsNotEmpty" />
+  <maui:HexColourConverter x:Key="HexColour" />
+  <maui:DecimalConverter x:Key="Decimal" />
+
+  <Color x:Key="SecondaryLight">#8A8A8E</Color>
+  <Color x:Key="SecondaryDark">#8D8D93</Color>
+  <Color x:Key="LinkLight">#007AFF</Color>
+  <Color x:Key="LinkDark">#0A84FF</Color>
+  <Color x:Key="ProblemTextLight">#C92A2A</Color>
+  <Color x:Key="ProblemTextDark">#FF8787</Color>
+
+  <!-- Icons, drawn with Path: <Path Data="{StaticResource BellIcon}" Style="{StaticResource Icon}" />. -->
+  <PathGeometry x:Key="MenuIcon" Figures="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z" />
+  <PathGeometry x:Key="CloseIcon" Figures="M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12 19 6.4 17.6 5 12 10.6z" />
+  <PathGeometry x:Key="ChevronLeftIcon" Figures="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4-4.6-4.6z" />
+  <PathGeometry x:Key="ChevronRightIcon" Figures="M8.6 16.6 10 18l6-6-6-6-1.4 1.4 4.6 4.6z" />
+  <PathGeometry x:Key="AlertIcon" Figures="M12 2 1 21h22zm0 4.2L19.5 19h-15zM11 10v5h2v-5zm0 6v2h2v-2z" />
+  <PathGeometry x:Key="BellIcon" Figures="M12 2.5a6 6 0 0 0-6 6v3.7l-1.8 3.1A1 1 0 0 0 5 17h14a1 1 0 0 0 .8-1.7L18 12.2V8.5a6 6 0 0 0-6-6zm0 2a4 4 0 0 1 4 4v4.2l1.1 2.3H6.9L8 12.7V8.5a4 4 0 0 1 4-4zM9.5 18.5a2.5 2.5 0 0 0 5 0z" />
+
+  <Style TargetType="ContentPage" ApplyToDerivedTypes="True">
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=#F2F2F7, Dark=Black}" />
+  </Style>
+
+  <Style x:Key="Icon" TargetType="Path">
+    <Setter Property="Fill" Value="{AppThemeBinding Light=Black, Dark=White}" />
+    <Setter Property="Aspect" Value="Uniform" />
+    <Setter Property="WidthRequest" Value="18" />
+    <Setter Property="HeightRequest" Value="18" />
+    <Setter Property="VerticalOptions" Value="Center" />
+  </Style>
+
+  <Style x:Key="Heading" TargetType="Label">
+    <Setter Property="FontSize" Value="22" />
+    <Setter Property="FontAttributes" Value="Bold" />
+  </Style>
+  <Style x:Key="Subheading" TargetType="Label">
+    <Setter Property="FontSize" Value="17" />
+    <Setter Property="FontAttributes" Value="Bold" />
+  </Style>
+  <Style x:Key="Muted" TargetType="Label">
+    <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SecondaryLight}, Dark={StaticResource SecondaryDark}}" />
+  </Style>
+  <Style x:Key="Caption" TargetType="Label" BasedOn="{StaticResource Muted}">
+    <Setter Property="FontSize" Value="13" />
+  </Style>
+  <Style x:Key="FieldLabel" TargetType="Label">
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontAttributes" Value="Bold" />
+  </Style>
+  <!-- The heading above a group of rows. -->
+  <Style x:Key="SectionHeader" TargetType="Label" BasedOn="{StaticResource Caption}">
+    <Setter Property="TextTransform" Value="Uppercase" />
+    <Setter Property="Margin" Value="32,22,32,7" />
+  </Style>
+  <Style x:Key="Problem" TargetType="Label">
+    <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource ProblemTextLight}, Dark={StaticResource ProblemTextDark}}" />
+  </Style>
+  <Style x:Key="Dim" TargetType="Label">
+    <Setter Property="Opacity" Value="0.6" />
+  </Style>
+
+  <!-- Grouped rows: a Border (Group) holding a VerticalStackLayout of Row grids with a
+       Separator between them. -->
+  <Style x:Key="Group" TargetType="Border">
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=White, Dark=#1C1C1E}" />
+    <Setter Property="StrokeThickness" Value="0" />
+    <Setter Property="StrokeShape" Value="RoundRectangle 10" />
+    <Setter Property="Margin" Value="16,0" />
+  </Style>
+  <Style x:Key="Row" TargetType="Grid">
+    <Setter Property="ColumnDefinitions" Value="Auto,*" />
+    <Setter Property="ColumnSpacing" Value="12" />
+    <Setter Property="Padding" Value="16,0" />
+    <Setter Property="MinimumHeightRequest" Value="44" />
+  </Style>
+  <Style x:Key="RowLabel" TargetType="Label">
+    <Setter Property="FontSize" Value="17" />
+    <Setter Property="VerticalOptions" Value="Center" />
+  </Style>
+  <Style x:Key="RowValue" TargetType="Label">
+    <Setter Property="FontSize" Value="17" />
+    <Setter Property="VerticalOptions" Value="Center" />
+    <Setter Property="HorizontalOptions" Value="End" />
+    <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SecondaryLight}, Dark={StaticResource SecondaryDark}}" />
+  </Style>
+  <Style x:Key="RowPicker" TargetType="Picker">
+    <Setter Property="FontSize" Value="17" />
+    <Setter Property="HorizontalTextAlignment" Value="End" />
+    <Setter Property="VerticalOptions" Value="Center" />
+    <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SecondaryLight}, Dark={StaticResource SecondaryDark}}" />
+  </Style>
+  <Style x:Key="RowEntry" TargetType="Entry">
+    <Setter Property="FontSize" Value="17" />
+    <Setter Property="VerticalOptions" Value="Center" />
+  </Style>
+  <Style x:Key="Separator" TargetType="BoxView">
+    <Setter Property="HeightRequest" Value="0.5" />
+    <Setter Property="Color" Value="{AppThemeBinding Light=#C6C6C8, Dark=#38383A}" />
+    <Setter Property="Margin" Value="16,0,0,0" />
+  </Style>
+  <!-- A button that fills a row, in the tint colour; Destructive for one that removes. -->
+  <Style x:Key="RowButton" TargetType="Button">
+    <Setter Property="BackgroundColor" Value="Transparent" />
+    <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource LinkLight}, Dark={StaticResource LinkDark}}" />
+    <Setter Property="FontSize" Value="17" />
+    <Setter Property="HorizontalOptions" Value="Start" />
+    <Setter Property="Padding" Value="16,0" />
+    <Setter Property="MinimumHeightRequest" Value="44" />
+  </Style>
+  <Style x:Key="DestructiveRowButton" TargetType="Button" BasedOn="{StaticResource RowButton}">
+    <Setter Property="TextColor" Value="{AppThemeBinding Light=#FF3B30, Dark=#FF453A}" />
+  </Style>
+
+  <!-- Buttons outside rows. -->
+  <Style TargetType="Button" Class="Link">
+    <Setter Property="BackgroundColor" Value="Transparent" />
+    <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource LinkLight}, Dark={StaticResource LinkDark}}" />
+    <Setter Property="Padding" Value="4,2" />
+  </Style>
+  <!-- Laid over a row or an icon that is pressed as a whole, so that the keyboard and a screen
+       reader reach it as a button, while what is drawn beneath it shows through. -->
+  <Style TargetType="Button" Class="TapArea">
+    <Setter Property="BackgroundColor" Value="Transparent" />
+    <Setter Property="BorderWidth" Value="0" />
+    <Setter Property="CornerRadius" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="MinimumHeightRequest" Value="0" />
+    <Setter Property="MinimumWidthRequest" Value="0" />
+  </Style>
+  <Style TargetType="Button" Class="Accent">
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource LinkLight}, Dark={StaticResource LinkDark}}" />
+    <Setter Property="TextColor" Value="White" />
+    <Setter Property="FontAttributes" Value="Bold" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="MinimumHeightRequest" Value="44" />
+  </Style>
+
+  <Style x:Key="Card" TargetType="Border" BasedOn="{StaticResource Group}">
+    <Setter Property="Padding" Value="16" />
+  </Style>
+  <Style x:Key="ProblemBanner" TargetType="Border">
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=#FDECEC, Dark=#3B1F1F}" />
+    <Setter Property="StrokeThickness" Value="0" />
+    <Setter Property="StrokeShape" Value="RoundRectangle 10" />
+    <Setter Property="Padding" Value="14,10" />
+  </Style>
+  <Style x:Key="ProblemBannerText" TargetType="Label" BasedOn="{StaticResource Problem}" />
+  <Style x:Key="NoticeBanner" TargetType="Border" BasedOn="{StaticResource ProblemBanner}">
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=#E6F0FA, Dark=#16304A}" />
+  </Style>
+  <Style x:Key="WarningBanner" TargetType="Border" BasedOn="{StaticResource ProblemBanner}">
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=#FFF4DB, Dark=#3A2E14}" />
+  </Style>
+  <Style x:Key="WarningBannerText" TargetType="Label">
+    <Setter Property="TextColor" Value="{AppThemeBinding Light=#9A5B00, Dark=#FFC266}" />
+  </Style>
+  <!-- Asks before something that cannot be undone. -->
+  <Style x:Key="Confirm" TargetType="Border">
+    <Setter Property="Stroke" Value="{AppThemeBinding Light={StaticResource ProblemTextLight}, Dark={StaticResource ProblemTextDark}}" />
+    <Setter Property="StrokeThickness" Value="1" />
+    <Setter Property="StrokeShape" Value="RoundRectangle 10" />
+    <Setter Property="Padding" Value="12" />
+  </Style>
+
+  <!-- Small labels on a row, such as a priority or a date. -->
+  <Style x:Key="Chip" TargetType="Border">
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=#EFEFF0, Dark=#2C2C2E}" />
+    <Setter Property="StrokeThickness" Value="0" />
+    <Setter Property="StrokeShape" Value="RoundRectangle 5" />
+    <Setter Property="Padding" Value="6,2" />
+    <Setter Property="Margin" Value="0,0,6,4" />
+  </Style>
+  <Style x:Key="ChipText" TargetType="Label">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="TextColor" Value="{AppThemeBinding Light=#3C3C43, Dark=#EBEBF5}" />
+  </Style>
+  <Style x:Key="Badge" TargetType="Border">
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=#C92A2A, Dark=#E03131}" />
+    <Setter Property="StrokeThickness" Value="0" />
+    <Setter Property="StrokeShape" Value="RoundRectangle 9" />
+    <Setter Property="MinimumWidthRequest" Value="18" />
+    <Setter Property="HeightRequest" Value="18" />
+    <Setter Property="Padding" Value="5,0" />
+    <Setter Property="VerticalOptions" Value="Center" />
+  </Style>
+  <Style x:Key="BadgeText" TargetType="Label">
+    <Setter Property="TextColor" Value="White" />
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontAttributes" Value="Bold" />
+    <Setter Property="HorizontalOptions" Value="Center" />
+    <Setter Property="VerticalOptions" Value="Center" />
+  </Style>
+  <!-- A coloured dot, such as an organisation's; Fill sets its colour. -->
+  <Style x:Key="Dot" TargetType="Ellipse">
+    <Setter Property="WidthRequest" Value="10" />
+    <Setter Property="HeightRequest" Value="10" />
+    <Setter Property="VerticalOptions" Value="Center" />
+    <Setter Property="Fill" Value="{AppThemeBinding Light=#8A8A8E, Dark=#98989D}" />
+  </Style>
+
+</ResourceDictionary>

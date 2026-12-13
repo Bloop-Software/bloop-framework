@@ -1,4 +1,5 @@
 using Android.App;
+using Android.Content;
 using Android.OS;
 
 namespace Bloop.Client.Android;
@@ -11,9 +12,24 @@ public abstract class AuthCallbackActivity : Activity
     {
         base.OnCreate(savedInstanceState);
 
-        if (Intent?.DataString is { } data && Uri.TryCreate(data, UriKind.Absolute, out var redirect))
-            SchemeAuthBrowser.Complete(redirect);
+        var completed = Intent?.DataString is { } data
+            && Uri.TryCreate(data, UriKind.Absolute, out var redirect)
+            && SchemeAuthBrowser.Complete(redirect);
+
+        if (!completed)
+            OpenApp();
 
         Finish();
+    }
+
+    // No sign-in is waiting when Android ended the app while the browser was open, and
+    // closing would then leave the person in the browser. The app opens in its place.
+    private void OpenApp()
+    {
+        if (PackageName is { } package && PackageManager?.GetLaunchIntentForPackage(package) is { } launch)
+        {
+            launch.AddFlags(ActivityFlags.NewTask | ActivityFlags.ResetTaskIfNeeded);
+            StartActivity(launch);
+        }
     }
 }

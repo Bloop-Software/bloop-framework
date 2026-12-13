@@ -14,6 +14,9 @@ public class GatewayEvent
 
     public Dictionary<string, string>? Headers { get; set; }
 
+    // HTTP API v2 moves the Cookie header here, one "name=value" per entry.
+    public List<string>? Cookies { get; set; }
+
     public Dictionary<string, string>? PathParameters { get; set; }
 
     public Dictionary<string, string>? QueryStringParameters { get; set; }
@@ -77,6 +80,25 @@ public class GatewayEvent
         {
             if (header.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
                 return header.Value;
+        }
+
+        return null;
+    }
+
+    // From v2's cookies, or else the Cookie header that v1 and emulators pass on. Of two
+    // cookies with the same name the first is taken, which browsers send for the more
+    // specific path.
+    public string? GetCookie(string name)
+    {
+        var pairs = Cookies is { Count: > 0 } cookies
+            ? cookies.SelectMany(c => c.Split(';'))
+            : (GetHeader("Cookie") ?? "").Split(';');
+
+        foreach (var pair in pairs)
+        {
+            var separator = pair.IndexOf('=');
+            if (separator > 0 && pair[..separator].Trim() == name)
+                return pair[(separator + 1)..].Trim();
         }
 
         return null;

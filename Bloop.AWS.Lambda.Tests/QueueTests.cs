@@ -76,6 +76,20 @@ public class QueueTests
     }
 
     [Fact]
+    public async Task MessagesLeftWhenTimeIsShort_AreHandedBackUnstarted()
+    {
+        var processed = new Processed();
+
+        var response = await new JobHandler(processed).Handle(new SQSEvent
+        {
+            Records = [Record("1", QueueMessages.Write(new Job("first"))), Record("2", QueueMessages.Write(new Job("second")))],
+        }, new TestLambdaContext { RemainingTime = TimeSpan.FromSeconds(3) });
+
+        Assert.Equal(["1", "2"], response.BatchItemFailures.Select(f => f.ItemIdentifier));
+        Assert.Empty(processed.Attempts);
+    }
+
+    [Fact]
     public async Task AnEmptyEvent_HasNothingToHandBack()
     {
         var response = await new JobHandler(new Processed()).Handle(new SQSEvent(), new TestLambdaContext());

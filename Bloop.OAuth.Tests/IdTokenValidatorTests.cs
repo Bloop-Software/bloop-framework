@@ -133,6 +133,27 @@ public class IdTokenValidatorTests
         Assert.Equal("Example", claims.FamilyName);
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData("true", true)]
+    [InlineData("1", true)]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public async Task ValidateAsync_MicrosoftEmailDomainOwnerVerified_IsReadFromXmsEdov(object? value, bool expected)
+    {
+        var key = new SigningKey("k1");
+        var validator = new IdTokenValidator(new HttpClient(new StubHttpHandler().RespondJson(Jwks(key))));
+        var claims = new Dictionary<string, object>(MicrosoftClaims()) { ["email"] = "mailbox@example.com" };
+        if (value != null)
+            claims["xms_edov"] = value;
+
+        var token = CreateToken(key, $"https://login.microsoftonline.com/{TenantId}/v2.0", "client-ms", claims);
+
+        Assert.Equal(expected, (await validator.ValidateAsync(Microsoft, token)).EmailDomainOwnerVerified);
+    }
+
     [Fact]
     public async Task ValidateAsync_EmailVerifiedAsString_IsAccepted()
     {

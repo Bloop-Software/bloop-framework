@@ -11,6 +11,10 @@ namespace Bloop.AWS.Lambda;
 // source. Other hosts call ProcessAsync with each message they take.
 public abstract class QueueHandler<TMessage> : LambdaHost
 {
+    // Messages left when the invocation has less than this to run are handed back to be
+    // delivered again rather than started with too little time to finish.
+    protected virtual TimeSpan TimeToStartAMessage => TimeSpan.FromSeconds(5);
+
     protected abstract Task ProcessAsync(IServiceProvider services, TMessage message, CancellationToken cancellationToken);
 
     [LambdaSerializer(typeof(DefaultLambdaJsonSerializer))]
@@ -20,6 +24,12 @@ public abstract class QueueHandler<TMessage> : LambdaHost
 
         foreach (var record in queueEvent.Records ?? [])
         {
+            if (context.RemainingTime < TimeToStartAMessage)
+            {
+                failures.Add(new SQSBatchResponse.BatchItemFailure { ItemIdentifier = record.MessageId });
+                continue;
+            }
+
             try
             {
                 await ProcessAsync(context, () => QueueMessages.Read<TMessage>(record.Body), CancellationToken.None);

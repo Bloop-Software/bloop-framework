@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Plain .NET 11 is enough: nothing here needs a platform, and every MAUI head can use it. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <UseMaui>true</UseMaui>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Maui.Controls" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Bloop.Client\Bloop.Client.csproj" />
+  </ItemGroup>
+
+</Project>

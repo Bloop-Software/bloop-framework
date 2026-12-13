@@ -63,7 +63,9 @@ public class IdTokenValidator(HttpClient httpClient, TimeProvider? timeProvider 
 
         // Only the email claim is taken as the address. Microsoft's preferred_username is
         // often an address too, but no one vouches for it and some users can change it, so
-        // reading it as Email would invite the "nOAuth" account takeover.
+        // reading it as Email would invite the "nOAuth" account takeover. Microsoft sends no
+        // email_verified; its optional xms_edov claim says whether the owner of the email's
+        // domain has been verified, and it is only there when the app registration asks.
         return new IdTokenClaims(
             token.Issuer,
             subject,
@@ -74,7 +76,8 @@ public class IdTokenValidator(HttpClient httpClient, TimeProvider? timeProvider 
             GetClaim(token, "name"),
             GetClaim(token, "given_name"),
             GetClaim(token, "family_name"),
-            GetClaim(token, "hd"));
+            GetClaim(token, "hd"),
+            IsTrue(token, "xms_edov"));
     }
 
     private async Task<TokenValidationResult> ValidateWithKeysAsync(
@@ -133,14 +136,18 @@ public class IdTokenValidator(HttpClient httpClient, TimeProvider? timeProvider 
     private static string? GetClaim(JsonWebToken token, string name) =>
         token.TryGetPayloadValue<string>(name, out var value) ? value : null;
 
-    // Google documents email_verified as a boolean but has been seen sending the string "true".
+    // Google documents email_verified as a boolean but has been seen sending the string "true",
+    // and Microsoft's xms_edov has been seen as 1.
     private static bool IsTrue(JsonWebToken token, string name)
     {
         if (token.TryGetPayloadValue<bool>(name, out var flag))
             return flag;
 
+        if (token.TryGetPayloadValue<int>(name, out var number))
+            return number == 1;
+
         return token.TryGetPayloadValue<string>(name, out var text)
-            && string.Equals(text, "true", StringComparison.OrdinalIgnoreCase);
+            && (string.Equals(text, "true", StringComparison.OrdinalIgnoreCase) || text == "1");
     }
 
     private static OAuthException Invalid(string description) =>

@@ -20,6 +20,10 @@ public sealed class ApiResult
 
     public Dictionary<string, string> Headers { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    // Set-Cookie values. HTTP API v2 takes them apart from the headers, which hold one
+    // value per name.
+    public List<string> Cookies { get; } = [];
+
     public static ApiResult Ok(object value) => Json(HttpStatusCode.OK, value);
 
     public static ApiResult Created(object value) => Json(HttpStatusCode.Created, value);
@@ -41,6 +45,12 @@ public sealed class ApiResult
         return this;
     }
 
+    public ApiResult WithCookie(string setCookie)
+    {
+        Cookies.Add(setCookie);
+        return this;
+    }
+
     internal APIGatewayHttpApiV2ProxyResponse ToGatewayResponse()
     {
         var headers = new Dictionary<string, string>(Headers, StringComparer.OrdinalIgnoreCase);
@@ -51,6 +61,7 @@ public sealed class ApiResult
         {
             StatusCode = (int)StatusCode,
             Headers = headers,
+            Cookies = Cookies.Count > 0 ? [.. Cookies] : null,
             Body = Body,
         };
     }

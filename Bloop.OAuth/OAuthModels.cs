@@ -31,7 +31,8 @@ public sealed record IdTokenClaims(
     string? Name,
     string? GivenName,
     string? FamilyName,
-    string? HostedDomain);
+    string? HostedDomain,
+    bool EmailDomainOwnerVerified = false);
 
 public class OAuthException(string error, string? description = null, HttpStatusCode? statusCode = null)
     : Exception(description == null ? error : $"{error}: {description}")

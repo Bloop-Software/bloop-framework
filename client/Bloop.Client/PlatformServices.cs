@@ -79,6 +79,12 @@ public interface IFileSaver
     // False when the person chose not to save it. A file that write fails to fill is
     // taken away again.
     Task<bool> SaveAsync(string suggestedName, Func<Stream, CancellationToken, Task> write, CancellationToken cancellationToken = default);
+
+    // Lets go of copies kept only to be handed on, such as a file given to the share sheet.
+    // What the person saved where they chose stays.
+    void ForgetShared()
+    {
+    }
 }
 
 // Where the platform runs one copy of the app, a later launch hands its arguments, such
