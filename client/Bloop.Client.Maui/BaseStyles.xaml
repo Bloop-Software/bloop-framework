@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!-- The look an app's pages share, which the shared views also use: an app merges this into
      its own resources. Pages use the platform's own controls, so most of this is colour and
-     spacing; the grouped rows follow iOS's settings pages, which read well on every platform. -->
+     spacing; the grouped rows follow iOS's settings pages, which read well on every platform.
+     Phones and tablets keep their own sizes and flat groups; where OnPlatform's Default
+     applies (a browser, Linux, Windows) text is a size smaller and groups have an outline. -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
                     xmlns:maui="clr-namespace:Bloop.Client.Maui"
@@ -15,10 +17,21 @@
   <maui:HexColourConverter x:Key="HexColour" />
   <maui:DecimalConverter x:Key="Decimal" />
 
-  <Color x:Key="SecondaryLight">#8A8A8E</Color>
-  <Color x:Key="SecondaryDark">#8D8D93</Color>
-  <Color x:Key="LinkLight">#007AFF</Color>
-  <Color x:Key="LinkDark">#0A84FF</Color>
+  <Color x:Key="Accent">#2F6BFF</Color>
+  <Color x:Key="PageLight">#F5F6F8</Color>
+  <Color x:Key="PageDark">#0E1014</Color>
+  <Color x:Key="SurfaceLight">#FFFFFF</Color>
+  <Color x:Key="SurfaceDark">#181B21</Color>
+  <Color x:Key="OutlineLight">#E3E5EA</Color>
+  <Color x:Key="OutlineDark">#2A2E37</Color>
+  <Color x:Key="ControlOutlineLight">#CDD1D9</Color>
+  <Color x:Key="ControlOutlineDark">#3B404B</Color>
+  <Color x:Key="TextLight">#14142B</Color>
+  <Color x:Key="TextDark">#F2F3F5</Color>
+  <Color x:Key="SecondaryLight">#6B7280</Color>
+  <Color x:Key="SecondaryDark">#9AA1AC</Color>
+  <Color x:Key="LinkLight">#2F6BFF</Color>
+  <Color x:Key="LinkDark">#7AA2FF</Color>
   <Color x:Key="ProblemTextLight">#C92A2A</Color>
   <Color x:Key="ProblemTextDark">#FF8787</Color>
 
@@ -31,7 +44,7 @@
   <PathGeometry x:Key="BellIcon" Figures="M12 2.5a6 6 0 0 0-6 6v3.7l-1.8 3.1A1 1 0 0 0 5 17h14a1 1 0 0 0 .8-1.7L18 12.2V8.5a6 6 0 0 0-6-6zm0 2a4 4 0 0 1 4 4v4.2l1.1 2.3H6.9L8 12.7V8.5a4 4 0 0 1 4-4zM9.5 18.5a2.5 2.5 0 0 0 5 0z" />
 
   <Style TargetType="ContentPage" ApplyToDerivedTypes="True">
-    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=#F2F2F7, Dark=Black}" />
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource PageLight}, Dark={StaticResource PageDark}}" />
   </Style>
 
   <Style x:Key="Icon" TargetType="Path">
@@ -75,8 +88,9 @@
   <!-- Grouped rows: a Border (Group) holding a VerticalStackLayout of Row grids with a
        Separator between them. -->
   <Style x:Key="Group" TargetType="Border">
-    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=White, Dark=#1C1C1E}" />
-    <Setter Property="StrokeThickness" Value="0" />
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource SurfaceDark}}" />
+    <Setter Property="Stroke" Value="{AppThemeBinding Light={StaticResource OutlineLight}, Dark={StaticResource OutlineDark}}" />
+    <Setter Property="StrokeThickness" Value="{OnPlatform Default=1, iOS=0, MacCatalyst=0, Android=0}" />
     <Setter Property="StrokeShape" Value="RoundRectangle 10" />
     <Setter Property="Margin" Value="16,0" />
   </Style>
@@ -87,45 +101,54 @@
     <Setter Property="MinimumHeightRequest" Value="44" />
   </Style>
   <Style x:Key="RowLabel" TargetType="Label">
-    <Setter Property="FontSize" Value="17" />
+    <Setter Property="FontSize" Value="{OnPlatform Default=15, iOS=17, MacCatalyst=17, Android=17}" />
     <Setter Property="VerticalOptions" Value="Center" />
   </Style>
   <Style x:Key="RowValue" TargetType="Label">
-    <Setter Property="FontSize" Value="17" />
+    <Setter Property="FontSize" Value="{OnPlatform Default=15, iOS=17, MacCatalyst=17, Android=17}" />
     <Setter Property="VerticalOptions" Value="Center" />
     <Setter Property="HorizontalOptions" Value="End" />
     <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SecondaryLight}, Dark={StaticResource SecondaryDark}}" />
   </Style>
   <Style x:Key="RowPicker" TargetType="Picker">
-    <Setter Property="FontSize" Value="17" />
+    <Setter Property="FontSize" Value="{OnPlatform Default=15, iOS=17, MacCatalyst=17, Android=17}" />
     <Setter Property="HorizontalTextAlignment" Value="End" />
     <Setter Property="VerticalOptions" Value="Center" />
     <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SecondaryLight}, Dark={StaticResource SecondaryDark}}" />
   </Style>
   <Style x:Key="RowEntry" TargetType="Entry">
-    <Setter Property="FontSize" Value="17" />
+    <Setter Property="FontSize" Value="{OnPlatform Default=15, iOS=17, MacCatalyst=17, Android=17}" />
     <Setter Property="VerticalOptions" Value="Center" />
   </Style>
   <Style x:Key="Separator" TargetType="BoxView">
     <Setter Property="HeightRequest" Value="0.5" />
-    <Setter Property="Color" Value="{AppThemeBinding Light=#C6C6C8, Dark=#38383A}" />
+    <Setter Property="Color" Value="{AppThemeBinding Light=#DDE0E5, Dark=#2F343E}" />
     <Setter Property="Margin" Value="16,0,0,0" />
   </Style>
   <!-- A button that fills a row, in the tint colour; Destructive for one that removes. -->
   <Style x:Key="RowButton" TargetType="Button">
     <Setter Property="BackgroundColor" Value="Transparent" />
     <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource LinkLight}, Dark={StaticResource LinkDark}}" />
-    <Setter Property="FontSize" Value="17" />
+    <Setter Property="FontSize" Value="{OnPlatform Default=15, iOS=17, MacCatalyst=17, Android=17}" />
     <Setter Property="HorizontalOptions" Value="Start" />
     <Setter Property="Padding" Value="16,0" />
     <Setter Property="MinimumHeightRequest" Value="44" />
+    <Setter Property="maui:Look.Kind" Value="Row" />
   </Style>
   <Style x:Key="DestructiveRowButton" TargetType="Button" BasedOn="{StaticResource RowButton}">
     <Setter Property="TextColor" Value="{AppThemeBinding Light=#FF3B30, Dark=#FF453A}" />
+    <Setter Property="maui:Look.Kind" Value="DestructiveRow" />
   </Style>
 
   <!-- Buttons outside rows. -->
   <Style TargetType="Button" Class="Link">
+    <Setter Property="BackgroundColor" Value="Transparent" />
+    <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource LinkLight}, Dark={StaticResource LinkDark}}" />
+    <Setter Property="Padding" Value="4,2" />
+  </Style>
+  <!-- One of the actions at the head of a page. A phone shows it as a link; where a pointer
+       is used it is drawn as a quiet outlined button. -->
+  <Style TargetType="Button" Class="Action">
     <Setter Property="BackgroundColor" Value="Transparent" />
     <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource LinkLight}, Dark={StaticResource LinkDark}}" />
     <Setter Property="Padding" Value="4,2" />
@@ -140,12 +163,22 @@
     <Setter Property="MinimumHeightRequest" Value="0" />
     <Setter Property="MinimumWidthRequest" Value="0" />
   </Style>
+  <!-- The one thing a page is there to do. -->
   <Style TargetType="Button" Class="Accent">
-    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource LinkLight}, Dark={StaticResource LinkDark}}" />
+    <Setter Property="BackgroundColor" Value="{StaticResource Accent}" />
     <Setter Property="TextColor" Value="White" />
     <Setter Property="FontAttributes" Value="Bold" />
     <Setter Property="CornerRadius" Value="10" />
-    <Setter Property="MinimumHeightRequest" Value="44" />
+    <Setter Property="MinimumHeightRequest" Value="{OnPlatform Default=40, iOS=44, MacCatalyst=44, Android=44}" />
+  </Style>
+  <!-- A choice of equal weight beside others, such as one of several ways to sign in. -->
+  <Style TargetType="Button" Class="Secondary">
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource SurfaceDark}}" />
+    <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextLight}, Dark={StaticResource TextDark}}" />
+    <Setter Property="BorderColor" Value="{AppThemeBinding Light={StaticResource ControlOutlineLight}, Dark={StaticResource ControlOutlineDark}}" />
+    <Setter Property="BorderWidth" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="MinimumHeightRequest" Value="{OnPlatform Default=40, iOS=44, MacCatalyst=44, Android=44}" />
   </Style>
 
   <Style x:Key="Card" TargetType="Border" BasedOn="{StaticResource Group}">
@@ -177,9 +210,9 @@
 
   <!-- Small labels on a row, such as a priority or a date. -->
   <Style x:Key="Chip" TargetType="Border">
-    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=#EFEFF0, Dark=#2C2C2E}" />
+    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light=#EEF0F3, Dark=#262A33}" />
     <Setter Property="StrokeThickness" Value="0" />
-    <Setter Property="StrokeShape" Value="RoundRectangle 5" />
+    <Setter Property="StrokeShape" Value="RoundRectangle 6" />
     <Setter Property="Padding" Value="6,2" />
     <Setter Property="Margin" Value="0,0,6,4" />
   </Style>
