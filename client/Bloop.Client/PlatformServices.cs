@@ -97,6 +97,24 @@ public interface IPicturePicker
     Task<byte[]?> PickAsync(int maxSide, CancellationToken cancellationToken = default);
 }
 
+// Implemented by the UI layer: lets the person place a picture of theirs in a circle, moving
+// and enlarging it until the part they want shows.
+public interface IPictureCropper
+{
+    // That part as a square picture no wider than maxSide; null when they backed out.
+    Task<byte[]?> CropAsync(byte[] picture, int maxSide, CancellationToken cancellationToken = default);
+}
+
+// Implemented by the UI layer, with the platform's own picture code.
+public interface IPictureCutter
+{
+    // In pixels, the way up the picture is shown.
+    (int Width, int Height) Measure(byte[] picture);
+
+    // The selected square as a JPEG no wider than maxSide.
+    byte[] Cut(byte[] picture, PictureSelection selection, int maxSide);
+}
+
 // Where the platform runs one copy of the app, a later launch hands its arguments, such
 // as a link the operating system opened with the app, to the copy already running.
 public interface IActivationSource
