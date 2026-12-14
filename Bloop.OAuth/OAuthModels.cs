@@ -32,7 +32,9 @@ public sealed record IdTokenClaims(
     string? GivenName,
     string? FamilyName,
     string? HostedDomain,
-    bool EmailDomainOwnerVerified = false);
+    bool EmailDomainOwnerVerified = false,
+    // Where the provider says the person's picture is, when it says.
+    string? Picture = null);
 
 public class OAuthException(string error, string? description = null, HttpStatusCode? statusCode = null)
     : Exception(description == null ? error : $"{error}: {description}")
