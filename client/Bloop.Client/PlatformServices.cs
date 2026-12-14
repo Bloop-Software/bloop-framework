@@ -87,6 +87,16 @@ public interface IFileSaver
     }
 }
 
+// Implemented by the UI layer: asks the person for a picture of theirs and hands it back
+// the right way up, as a PNG or JPEG no wider or taller than maxSide.
+public interface IPicturePicker
+{
+    bool CanPick { get; }
+
+    // Null when the person chose none.
+    Task<byte[]?> PickAsync(int maxSide, CancellationToken cancellationToken = default);
+}
+
 // Where the platform runs one copy of the app, a later launch hands its arguments, such
 // as a link the operating system opened with the app, to the copy already running.
 public interface IActivationSource

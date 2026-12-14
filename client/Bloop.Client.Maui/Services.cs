@@ -1,4 +1,5 @@
 using Microsoft.Maui.ApplicationModel.DataTransfer;
+using Microsoft.Maui.Media;
 using Microsoft.Maui.Storage;
 
 namespace Bloop.Client.Maui;
@@ -67,5 +68,33 @@ public sealed class ShareFileSaver(string? folder = null) : IFileSaver
         {
             // A file the share sheet still has open stays until the next time.
         }
+    }
+}
+
+// The platform's own photo picker. It turns the picture the right way up and sizes it down
+// before handing it over, and leaves out what the camera wrote about where it was taken.
+public sealed class MediaPicturePicker : IPicturePicker
+{
+    public bool CanPick => true;
+
+    public async Task<byte[]?> PickAsync(int maxSide, CancellationToken cancellationToken = default)
+    {
+        var picked = await MediaPicker.Default.PickPhotosAsync(new MediaPickerOptions
+        {
+            SelectionLimit = 1,
+            MaximumWidth = maxSide,
+            MaximumHeight = maxSide,
+            CompressionQuality = 85,
+            RotateImage = true,
+            PreserveMetaData = false,
+        });
+
+        if (picked is not [var file, ..])
+            return null;
+
+        await using var stream = await file.OpenReadAsync();
+        var bytes = new MemoryStream();
+        await stream.CopyToAsync(bytes, cancellationToken);
+        return bytes.ToArray();
     }
 }

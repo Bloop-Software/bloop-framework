@@ -77,7 +77,8 @@ public class IdTokenValidator(HttpClient httpClient, TimeProvider? timeProvider 
             GetClaim(token, "given_name"),
             GetClaim(token, "family_name"),
             GetClaim(token, "hd"),
-            IsTrue(token, "xms_edov"));
+            IsTrue(token, "xms_edov"),
+            GetClaim(token, "picture"));
     }
 
     private async Task<TokenValidationResult> ValidateWithKeysAsync(
