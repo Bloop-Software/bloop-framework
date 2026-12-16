@@ -1,0 +1,12 @@
+<Project>
+
+  <!-- Imported by an app that shows RichTextEditor in the platform's web view: puts the editor
+       in the app's assets, where HybridWebView looks for it. -->
+  <ItemGroup>
+    <MauiAsset Include="$(MSBuildThisFileDirectory)..\Bloop.Client.Browser\wwwroot\rich-text\*.*"
+               Exclude="$(MSBuildThisFileDirectory)..\Bloop.Client.Browser\wwwroot\rich-text\browser.js"
+               LogicalName="rich-text\%(Filename)%(Extension)" />
+    <MauiAsset Include="$(MSBuildThisFileDirectory)rich-text\*.*" LogicalName="rich-text\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>
