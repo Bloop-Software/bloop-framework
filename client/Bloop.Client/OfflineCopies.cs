@@ -57,7 +57,13 @@ public sealed class OfflineCopies(IOfflineStore? store = null)
             IsOfflineChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    internal async Task SaveAsync<T>(string key, T value, JsonTypeInfo<T> type, int epoch)
+    internal Task SaveAsync<T>(string key, T value, JsonTypeInfo<T> type, int epoch) =>
+        WriteAsync(key, () => JsonSerializer.Serialize(value, type), epoch);
+
+    // Written over rather than deleted: null reads as no copy.
+    internal Task DropAsync(string key, int epoch) => WriteAsync(key, () => "null", epoch);
+
+    private async Task WriteAsync(string key, Func<string> value, int epoch)
     {
         if (store == null)
             return;
@@ -66,7 +72,7 @@ public sealed class OfflineCopies(IOfflineStore? store = null)
         try
         {
             if (epoch == Epoch)
-                await store.WriteAsync(key, JsonSerializer.Serialize(value, type));
+                await store.WriteAsync(key, value());
         }
         catch (Exception)
         {

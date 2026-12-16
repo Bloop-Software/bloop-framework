@@ -59,6 +59,9 @@ public class ApiException(HttpStatusCode statusCode, string detail, string? code
     public HttpStatusCode StatusCode { get; } = statusCode;
 
     public string? Code { get; } = code;
+
+    // The server will not give this person what was asked for, as opposed to not now.
+    public bool IsRefusal => (int)StatusCode is >= 400 and < 500 and not (401 or 408 or 429);
 }
 
 // Typed JSON client for APIs that report errors as { "detail": "...", "code": "..." }. Callers pass
@@ -69,6 +72,39 @@ public class ApiException(HttpStatusCode statusCode, string detail, string? code
 // time. Cancellation by the caller's own token still throws OperationCanceledException.
 public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint, OfflineCopies? offline = null)
 {
+    private static readonly AsyncLocal<bool> CopiesOnly = new();
+
+    // What the device kept of the answer to a read, without asking the server, or null where
+    // it kept none. For showing something at once while the latest is on its way.
+    public async Task<TResponse?> KeptAsync<TResponse>(Func<Task<TResponse>> read)
+        where TResponse : class
+    {
+        if (offline == null)
+            return null;
+
+        CopiesOnly.Value = true;
+        try
+        {
+            return await read();
+        }
+        catch (NotKeptException)
+        {
+            return null;
+        }
+    }
+
+    // Puts a newer answer in the place of the copy of a read, where a change was answered
+    // with what that read would now give.
+    protected Task KeepAsync<TResponse>(string path, TResponse response, JsonTypeInfo<TResponse> responseType) =>
+        offline == null ? Task.CompletedTask : offline.SaveAsync(KeyOf(path), response, responseType, offline.Epoch);
+
+    protected Task DropCopyAsync(string path) =>
+        offline == null ? Task.CompletedTask : offline.DropAsync(KeyOf(path), offline.Epoch);
+
+    private string KeyOf(string path) => endpoint.Resolve(path).AbsoluteUri;
+
+    private sealed class NotKeptException : Exception;
+
     // For word of a change that reached this device by another way than a request.
     protected void BeginFreshReads() => endpoint.FreshReads.Begin();
 
@@ -77,16 +113,23 @@ public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint,
         SendAsync(() => new HttpRequestMessage(HttpMethod.Get, endpoint.Resolve(path)), responseType, cancellationToken);
 
     // As GetAsync, keeping a copy of the answer on the device. When the server cannot be
-    // reached, the copy kept last time stands in for the answer.
+    // reached, the copy kept last time stands in for the answer. KeepAs names the copy where
+    // the path will not do, as when it holds the time of asking.
     protected async Task<TResponse> GetOrCopyAsync<TResponse>(
-        string path, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken = default)
+        string path, JsonTypeInfo<TResponse> responseType, CancellationToken cancellationToken = default, string? keepAs = null)
     {
         if (offline == null)
             return await GetAsync(path, responseType, cancellationToken);
 
         var epoch = offline.Epoch;
-        var key = endpoint.Resolve(path).AbsoluteUri;
+        var key = KeyOf(keepAs ?? path);
         TResponse response;
+
+        if (CopiesOnly.Value)
+        {
+            var (kept, value) = await offline.LoadAsync(key, responseType, epoch);
+            return kept ? value! : throw new NotKeptException();
+        }
 
         try
         {
@@ -100,6 +143,11 @@ public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint,
             if (found)
                 return copy!;
 
+            throw;
+        }
+        catch (ApiException ex) when (ex.IsRefusal)
+        {
+            await offline.DropAsync(key, epoch);
             throw;
         }
 
@@ -168,6 +216,9 @@ public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint,
     private async Task<HttpResponseMessage> SendCoreAsync(
         Func<HttpRequestMessage> createRequest, CancellationToken cancellationToken)
     {
+        if (CopiesOnly.Value)
+            throw new NotKeptException();
+
         HttpResponseMessage response;
         var onlyReads = true;
 
