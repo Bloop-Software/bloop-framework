@@ -9,6 +9,7 @@ public class OfflineCopiesTests : IDisposable
     private readonly string _folder = Path.Combine(Path.GetTempPath(), $"bloop-offline-{Guid.NewGuid():N}");
     private readonly InMemorySecureStore _keys = new();
     private bool _serverDown;
+    private HttpStatusCode _refusal = HttpStatusCode.OK;
 
     private sealed class WidgetApi(HttpClient http, ApiEndpoint endpoint, OfflineCopies offline)
         : ApiClientBase(http, endpoint, offline)
@@ -21,7 +22,7 @@ public class OfflineCopiesTests : IDisposable
         var copies = new OfflineCopies(store);
         var handler = new RecordingHandler(request => _serverDown
             ? throw new HttpRequestException("unreachable")
-            : new HttpResponseMessage(HttpStatusCode.OK)
+            : new HttpResponseMessage(_refusal)
             {
                 Content = new StringContent(
                     $$"""{"name":"{{request.RequestUri!.Segments[^1]}}","size":{{size}}}""", Encoding.UTF8, "application/json"),
@@ -49,6 +50,39 @@ public class OfflineCopiesTests : IDisposable
         await api.GetWidgetAsync(2);
         Assert.False(copies.IsOffline);
         Assert.Equal(2, changes);
+    }
+
+    [Fact]
+    public async Task WhatWasKept_CanBeReadWithoutAskingTheServer_AndIsNullWhereNothingWas()
+    {
+        var (api, copies) = Start(Store());
+        Assert.Null(await api.KeptAsync(() => api.GetWidgetAsync(1)));
+        await api.GetWidgetAsync(1);
+
+        var (newer, _) = Start(Store(), size: 9);
+        Assert.Equal(new Widget("1", 3), await newer.KeptAsync(() => newer.GetWidgetAsync(1)));
+        Assert.Null(await newer.KeptAsync(() => newer.GetWidgetAsync(2)));
+
+        Assert.Equal(new Widget("1", 9), await newer.GetWidgetAsync(1));
+        Assert.Equal(new Widget("1", 9), await newer.KeptAsync(() => newer.GetWidgetAsync(1)));
+        Assert.False(copies.IsOffline);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    [InlineData(HttpStatusCode.NotFound, false)]
+    [InlineData(HttpStatusCode.Unauthorized, true)]
+    [InlineData(HttpStatusCode.TooManyRequests, true)]
+    [InlineData(HttpStatusCode.InternalServerError, true)]
+    public async Task WhatTheServerWillNoLongerGive_IsNotKept(HttpStatusCode status, bool stays)
+    {
+        var (api, _) = Start(Store());
+        await api.GetWidgetAsync(1);
+
+        _refusal = status;
+        await Assert.ThrowsAsync<ApiException>(() => api.GetWidgetAsync(1));
+
+        Assert.Equal(stays, await api.KeptAsync(() => api.GetWidgetAsync(1)) != null);
     }
 
     [Fact]
