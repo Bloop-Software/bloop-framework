@@ -1,0 +1,8 @@
+html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: transparent;
+}
+body { position: fixed; top: 0; left: 0; right: 0; }

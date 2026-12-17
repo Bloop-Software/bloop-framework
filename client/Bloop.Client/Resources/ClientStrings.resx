@@ -62,4 +62,178 @@
   <data name="BrowserCloseWindow" xml:space="preserve">
     <value>You can close this window.</value>
   </data>
+  <data name="RichText_text" xml:space="preserve">
+    <value>Text</value>
+  </data>
+  <data name="RichText_heading1" xml:space="preserve">
+    <value>Heading 1</value>
+  </data>
+  <data name="RichText_heading2" xml:space="preserve">
+    <value>Heading 2</value>
+  </data>
+  <data name="RichText_heading3" xml:space="preserve">
+    <value>Heading 3</value>
+  </data>
+  <data name="RichText_quote" xml:space="preserve">
+    <value>Quote</value>
+  </data>
+  <data name="RichText_code" xml:space="preserve">
+    <value>Code block</value>
+  </data>
+  <data name="RichText_bold" xml:space="preserve">
+    <value>Bold</value>
+  </data>
+  <data name="RichText_italic" xml:space="preserve">
+    <value>Italic</value>
+  </data>
+  <data name="RichText_underline" xml:space="preserve">
+    <value>Underline</value>
+  </data>
+  <data name="RichText_strike" xml:space="preserve">
+    <value>Strikethrough</value>
+  </data>
+  <data name="RichText_inlineCode" xml:space="preserve">
+    <value>Code</value>
+  </data>
+  <data name="RichText_subscript" xml:space="preserve">
+    <value>Subscript</value>
+  </data>
+  <data name="RichText_superscript" xml:space="preserve">
+    <value>Superscript</value>
+  </data>
+  <data name="RichText_clear" xml:space="preserve">
+    <value>Clear formatting</value>
+  </data>
+  <data name="RichText_colour" xml:space="preserve">
+    <value>Colour</value>
+  </data>
+  <data name="RichText_textColour" xml:space="preserve">
+    <value>Text</value>
+  </data>
+  <data name="RichText_highlight" xml:space="preserve">
+    <value>Highlight</value>
+  </data>
+  <data name="RichText_none" xml:space="preserve">
+    <value>None</value>
+  </data>
+  <data name="RichText_bullets" xml:space="preserve">
+    <value>Bulleted list</value>
+  </data>
+  <data name="RichText_numbers" xml:space="preserve">
+    <value>Numbered list</value>
+  </data>
+  <data name="RichText_tasks" xml:space="preserve">
+    <value>Checklist</value>
+  </data>
+  <data name="RichText_indent" xml:space="preserve">
+    <value>Indent</value>
+  </data>
+  <data name="RichText_outdent" xml:space="preserve">
+    <value>Outdent</value>
+  </data>
+  <data name="RichText_link" xml:space="preserve">
+    <value>Link</value>
+  </data>
+  <data name="RichText_linkAddress" xml:space="preserve">
+    <value>Address</value>
+  </data>
+  <data name="RichText_apply" xml:space="preserve">
+    <value>Apply</value>
+  </data>
+  <data name="RichText_removeLink" xml:space="preserve">
+    <value>Remove link</value>
+  </data>
+  <data name="RichText_linkInvalid" xml:space="preserve">
+    <value>Enter a web or email address</value>
+  </data>
+  <data name="RichText_table" xml:space="preserve">
+    <value>Table</value>
+  </data>
+  <data name="RichText_insertTable" xml:space="preserve">
+    <value>Insert table</value>
+  </data>
+  <data name="RichText_rowAbove" xml:space="preserve">
+    <value>Row above</value>
+  </data>
+  <data name="RichText_rowBelow" xml:space="preserve">
+    <value>Row below</value>
+  </data>
+  <data name="RichText_columnBefore" xml:space="preserve">
+    <value>Column before</value>
+  </data>
+  <data name="RichText_columnAfter" xml:space="preserve">
+    <value>Column after</value>
+  </data>
+  <data name="RichText_removeRow" xml:space="preserve">
+    <value>Delete row</value>
+  </data>
+  <data name="RichText_removeColumn" xml:space="preserve">
+    <value>Delete column</value>
+  </data>
+  <data name="RichText_header" xml:space="preserve">
+    <value>Header row</value>
+  </data>
+  <data name="RichText_removeTable" xml:space="preserve">
+    <value>Delete table</value>
+  </data>
+  <data name="RichText_rule" xml:space="preserve">
+    <value>Divider</value>
+  </data>
+  <data name="RichText_undo" xml:space="preserve">
+    <value>Undo</value>
+  </data>
+  <data name="RichText_redo" xml:space="preserve">
+    <value>Redo</value>
+  </data>
+  <data name="RichText_comment" xml:space="preserve">
+    <value>Comment</value>
+  </data>
+  <data name="RichText_more" xml:space="preserve">
+    <value>More</value>
+  </data>
+  <data name="RichText_style" xml:space="preserve">
+    <value>Style</value>
+  </data>
+  <data name="RichText_formatting" xml:space="preserve">
+    <value>Formatting</value>
+  </data>
+  <data name="RichText_title" xml:space="preserve">
+    <value>Title</value>
+  </data>
+  <data name="RichText_placeholder" xml:space="preserve">
+    <value>Write something</value>
+  </data>
+  <data name="RichText_document" xml:space="preserve">
+    <value>Document</value>
+  </data>
+  <data name="RichText_taskDone" xml:space="preserve">
+    <value>Done</value>
+  </data>
+  <data name="RichText_grey" xml:space="preserve">
+    <value>Grey</value>
+  </data>
+  <data name="RichText_brown" xml:space="preserve">
+    <value>Brown</value>
+  </data>
+  <data name="RichText_orange" xml:space="preserve">
+    <value>Orange</value>
+  </data>
+  <data name="RichText_yellow" xml:space="preserve">
+    <value>Yellow</value>
+  </data>
+  <data name="RichText_green" xml:space="preserve">
+    <value>Green</value>
+  </data>
+  <data name="RichText_blue" xml:space="preserve">
+    <value>Blue</value>
+  </data>
+  <data name="RichText_purple" xml:space="preserve">
+    <value>Purple</value>
+  </data>
+  <data name="RichText_pink" xml:space="preserve">
+    <value>Pink</value>
+  </data>
+  <data name="RichText_red" xml:space="preserve">
+    <value>Red</value>
+  </data>
 </root>
