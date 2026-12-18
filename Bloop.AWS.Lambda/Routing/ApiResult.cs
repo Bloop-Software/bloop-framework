@@ -36,6 +36,11 @@ public sealed class ApiResult
     public static ApiResult Redirect(string location) =>
         new ApiResult(HttpStatusCode.Found, null, null).WithHeader("Location", location);
 
+    // The answer to a form that was posted: the browser fetches the location with GET, so
+    // reloading what it then shows posts nothing again.
+    public static ApiResult SeeOther(string location) =>
+        new ApiResult(HttpStatusCode.SeeOther, null, null).WithHeader("Location", location);
+
     public static ApiResult Content(HttpStatusCode statusCode, string contentType, string body) =>
         new(statusCode, body, contentType);
 
