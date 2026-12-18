@@ -7,13 +7,16 @@ namespace Bloop.AWS.Deploy;
 // UploadOrigins are the web origins whose pages may send files to, and fetch them from,
 // the addresses a function signs; apps that are not web pages need none. A disposable
 // bucket is emptied and removed with its stack; any other has to be emptied by hand first.
+// ScanRoleArn is the role GuardDuty assumes to scan every file as it arrives and label it
+// with what it found (FileBuckets.ScanTag); without it nothing is scanned.
 public sealed record FileBucketArgs(
     string Prefix,
     string Name,
     IReadOnlyList<string>? UploadOrigins = null,
-    bool Disposable = false);
+    bool Disposable = false,
+    string? ScanRoleArn = null);
 
-public sealed record FileBucketResult(Aws.S3.Bucket Bucket)
+public sealed record FileBucketResult(Aws.S3.Bucket Bucket, bool IsScanned = false)
 {
     // The host of every address signed for the bucket.
     public Output<string> Host => Bucket.BucketRegionalDomainName;
@@ -30,6 +33,9 @@ public sealed record FileBucketResult(Aws.S3.Bucket Bucket)
 
     public IReadOnlyList<FunctionPermission> DeletePermissions => [new("s3:DeleteObject", Objects)];
 
+    // For a function that reads what the scan made of a file.
+    public IReadOnlyList<FunctionPermission> ReadLabelPermissions => [new("s3:GetObjectTagging", Objects)];
+
     private Output<string> Objects => Bucket.Arn.Apply(arn => $"{arn}/*");
 }
 
@@ -39,6 +45,12 @@ public sealed record FileBucketResult(Aws.S3.Bucket Bucket)
 // cleared away after a day.
 public static class FileBuckets
 {
+    // The label GuardDuty leaves on a file it has scanned, and its values for a file that
+    // is clean and one that is not. Anything else means the file could not be scanned.
+    public const string ScanTag = "GuardDutyMalwareScanStatus";
+    public const string ScanClean = "NO_THREATS_FOUND";
+    public const string ScanThreat = "THREATS_FOUND";
+
     public static FileBucketResult Create(FileBucketArgs args, CustomResourceOptions? options = null)
     {
         var name = args.Name;
@@ -100,7 +112,31 @@ public static class FileBuckets
             }, options);
         }
 
-        return new FileBucketResult(bucket);
+        if (args.ScanRoleArn is { Length: > 0 } scanRole)
+        {
+            // GuardDuty wires the bucket's events to itself with the role, and scans what
+            // arrives from then on: a file stored before the plan exists is never labelled.
+            new Aws.GuardDuty.MalwareProtectionPlan($"{name}-files-scan", new Aws.GuardDuty.MalwareProtectionPlanArgs
+            {
+                Role = scanRole,
+                ProtectedResource = new Aws.GuardDuty.Inputs.MalwareProtectionPlanProtectedResourceArgs
+                {
+                    S3Bucket = new Aws.GuardDuty.Inputs.MalwareProtectionPlanProtectedResourceS3BucketArgs
+                    {
+                        BucketName = bucket.BucketName,
+                    },
+                },
+                Actions =
+                {
+                    new Aws.GuardDuty.Inputs.MalwareProtectionPlanActionArgs
+                    {
+                        Taggings = { new Aws.GuardDuty.Inputs.MalwareProtectionPlanActionTaggingArgs { Status = "ENABLED" } },
+                    },
+                },
+            }, Dependencies.After(options, privateAccess));
+        }
+
+        return new FileBucketResult(bucket, args.ScanRoleArn is { Length: > 0 });
     }
 
     public static string EncryptedConnectionsOnly(string bucketArn) => JsonSerializer.Serialize(new
