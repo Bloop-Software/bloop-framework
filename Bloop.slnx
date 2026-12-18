@@ -6,6 +6,8 @@
     <Project Path="Bloop.AWS.Lambda/Bloop.AWS.Lambda.csproj" />
     <Project Path="Bloop.AWS.Pulumi/Bloop.AWS.Pulumi.csproj" />
     <Project Path="Bloop.Azure.Pulumi/Bloop.Azure.Pulumi.csproj" />
+    <Project Path="Bloop.AWS.S3.Tests/Bloop.AWS.S3.Tests.csproj" />
+    <Project Path="Bloop.AWS.S3/Bloop.AWS.S3.csproj" />
     <Project Path="Bloop.AWS.Secrets.Tests/Bloop.AWS.Secrets.Tests.csproj" />
     <Project Path="Bloop.AWS.Secrets/Bloop.AWS.Secrets.csproj" />
     <Project Path="Bloop.AWS.Sqs/Bloop.AWS.Sqs.csproj" />

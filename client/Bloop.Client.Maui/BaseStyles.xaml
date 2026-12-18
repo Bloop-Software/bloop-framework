@@ -16,6 +16,7 @@
   <maui:IsNotEmptyConverter x:Key="IsNotEmpty" />
   <maui:HexColourConverter x:Key="HexColour" />
   <maui:DecimalConverter x:Key="Decimal" />
+  <maui:PictureConverter x:Key="Picture" />
 
   <Color x:Key="Accent">#2F6BFF</Color>
   <Color x:Key="PageLight">#F5F6F8</Color>
