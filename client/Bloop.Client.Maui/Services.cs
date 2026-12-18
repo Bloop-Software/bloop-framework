@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.ApplicationModel.DataTransfer;
 using Microsoft.Maui.Media;
@@ -105,18 +106,135 @@ public sealed class MediaPicturePicker : IPicturePicker
 // at a time; the copy goes when the file is let go of.
 public sealed class MediaVideoPicker(string? folder = null) : IVideoPicker
 {
-    private bool _tidied;
-
-    private string Folder => folder ?? Path.Combine(FileSystem.Current.CacheDirectory, "picked-videos");
+    private readonly PickedCopies _copies = new("picked-videos", folder);
 
     public bool CanPick => true;
 
     public async Task<PickedFile?> PickAsync(CancellationToken cancellationToken = default)
     {
         var picked = await MediaPicker.Default.PickVideosAsync(new MediaPickerOptions { SelectionLimit = 1 });
-        if (picked is not [var file, ..])
-            return null;
+        return picked is [var file, ..] ? await _copies.CopyAsync(file, cancellationToken) : null;
+    }
+}
 
+// The platform's own file picker, which reaches the device's files and whatever other apps
+// offer theirs through it. The file is copied into the app's cache as it is picked, as a
+// video is.
+public sealed class MauiFilePicker(string? folder = null) : IFilePicker
+{
+    private readonly PickedCopies _copies = new("picked-files", folder);
+
+    public bool CanPick => true;
+
+    // Apple's file picker shows the Files app's places, of which the photo library is not one.
+    public bool ReachesPhotos => DeviceInfo.Current.Platform != DevicePlatform.iOS && DeviceInfo.Current.Platform != DevicePlatform.MacCatalyst;
+
+    public async Task<PickedFile?> PickAsync(IReadOnlyList<PickableFileType> types, CancellationToken cancellationToken = default)
+    {
+        var extensions = types.Select(type => type.Extension).Distinct().ToList();
+        var contentTypes = types.Select(type => type.ContentType).Distinct().ToList();
+        var apple = AppleFileTypes.Of(extensions);
+
+        var file = await FilePicker.Default.PickAsync(new PickOptions
+        {
+            FileTypes = new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
+            {
+                [DevicePlatform.iOS] = apple,
+                [DevicePlatform.MacCatalyst] = apple,
+                [DevicePlatform.Android] = contentTypes,
+                [DevicePlatform.WinUI] = extensions,
+            }),
+        });
+
+        return file == null ? null : await _copies.CopyAsync(file, cancellationToken);
+    }
+}
+
+// What Apple's pickers call each kind of file. A kind that has no name here is asked for as
+// any file at all, since a picker shows nothing it was not told of.
+public static class AppleFileTypes
+{
+    public const string AnyFile = "public.data";
+
+    private static readonly Dictionary<string, string[]> Known = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".jpg"] = ["public.jpeg"],
+        [".jpeg"] = ["public.jpeg"],
+        [".png"] = ["public.png"],
+        [".gif"] = ["com.compuserve.gif"],
+        [".webp"] = ["org.webmproject.webp"],
+        [".heic"] = ["public.heic"],
+        [".mp4"] = ["public.mpeg-4"],
+        [".m4v"] = ["com.apple.m4v-video"],
+        [".mov"] = ["com.apple.quicktime-movie"],
+        [".webm"] = ["org.webmproject.webm"],
+        [".pdf"] = ["com.adobe.pdf"],
+        [".md"] = ["net.daringfireball.markdown"],
+        [".txt"] = ["public.plain-text"],
+        [".log"] = ["com.apple.log"],
+        [".json"] = ["public.json"],
+        [".xml"] = ["public.xml"],
+        // Mail names its messages, and on a device without Mail nothing does.
+        [".eml"] = ["com.apple.mail.email", Unclaimed(".eml")],
+        [".doc"] = ["com.microsoft.word.doc"],
+        [".docx"] = ["org.openxmlformats.wordprocessingml.document"],
+        [".xls"] = ["com.microsoft.excel.xls"],
+        [".xlsx"] = ["org.openxmlformats.spreadsheetml.sheet"],
+    };
+
+    public static IReadOnlyList<string> Of(IEnumerable<string> extensions)
+    {
+        var names = new List<string>();
+
+        foreach (var extension in extensions)
+        {
+            foreach (var name in Known.GetValueOrDefault(extension) ?? [AnyFile])
+            {
+                if (!names.Contains(name))
+                    names.Add(name);
+            }
+        }
+
+        return names;
+    }
+
+    // The name the system makes up for files with an ending that no installed app has
+    // claimed: "some data with this ending", written in its own base 32.
+    public static string Unclaimed(string extension)
+    {
+        const string digits = "abcdefghkmnpqrstuvwxyz0123456789";
+        var name = new StringBuilder("dyn.a");
+        var held = 0;
+        var bits = 0;
+
+        foreach (var value in Encoding.UTF8.GetBytes($"?0=6:1={extension.TrimStart('.').ToLowerInvariant()}"))
+        {
+            held = (held << 8) | value;
+            bits += 8;
+
+            while (bits >= 5)
+            {
+                bits -= 5;
+                name.Append(digits[(held >> bits) & 31]);
+            }
+        }
+
+        if (bits > 0)
+            name.Append(digits[(held << (5 - bits)) & 31]);
+
+        return name.ToString();
+    }
+}
+
+// Copies of picked files in a folder of the app's cache, each kept until it is let go of.
+internal sealed class PickedCopies(string name, string? folder = null)
+{
+    private bool _tidied;
+
+    private string Folder => folder ?? Path.Combine(FileSystem.Current.CacheDirectory, name);
+
+    public async Task<PickedFile> CopyAsync(FileResult file, CancellationToken cancellationToken)
+    {
         Tidy();
         Directory.CreateDirectory(Folder);
         var path = Path.Combine(Folder, $"{Guid.NewGuid():N}{Path.GetExtension(file.FileName)}");
