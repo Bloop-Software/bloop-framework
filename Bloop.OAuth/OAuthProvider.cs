@@ -57,4 +57,18 @@ public sealed record OAuthProvider
         ClientSecret = clientSecret,
         ValidIssuers = ["https://accounts.google.com", "accounts.google.com"],
     };
+
+    // The secret is one made by AppleClientSecret. Apple gives the person's name and
+    // address only to a client that takes its answer as a posted form.
+    public static OAuthProvider Apple(string clientId, string clientSecret) => new()
+    {
+        Name = "apple",
+        AuthorizationEndpoint = "https://appleid.apple.com/auth/authorize",
+        TokenEndpoint = "https://appleid.apple.com/auth/token",
+        JwksUri = "https://appleid.apple.com/auth/keys",
+        ClientId = clientId,
+        ClientSecret = clientSecret,
+        ValidIssuers = ["https://appleid.apple.com"],
+        AuthorizeParameters = new Dictionary<string, string> { ["response_mode"] = "form_post" },
+    };
 }
