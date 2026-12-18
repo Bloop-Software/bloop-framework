@@ -18,6 +18,14 @@ public interface IFileStore
     // Null when nothing has been stored under the key.
     Task<StoredFile?> FindAsync(string key, CancellationToken cancellationToken = default);
 
+    // The first bytes of the file, fewer when it is shorter than count. Null when nothing
+    // has been stored under the key.
+    Task<byte[]?> ReadStartAsync(string key, int count, CancellationToken cancellationToken = default);
+
+    // The labels on the file, such as the verdict of whatever scans the store. Null when
+    // nothing has been stored under the key.
+    Task<IReadOnlyDictionary<string, string>?> TagsAsync(string key, CancellationToken cancellationToken = default);
+
     Task DeleteAsync(IReadOnlyCollection<string> keys, CancellationToken cancellationToken = default);
 }
 

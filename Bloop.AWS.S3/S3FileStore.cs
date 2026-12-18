@@ -67,6 +67,52 @@ public sealed class S3FileStore(IAmazonS3 s3, string bucket, TimeProvider? timeP
         }
     }
 
+    public async Task<byte[]?> ReadStartAsync(string key, int count, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+
+        try
+        {
+            using var response = await s3.GetObjectAsync(
+                new GetObjectRequest { BucketName = Bucket, Key = key, ByteRange = new ByteRange(0, count - 1) },
+                cancellationToken);
+            using var start = new MemoryStream();
+            await response.ResponseStream.CopyToAsync(start, cancellationToken);
+            return start.ToArray();
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+        // A range that starts past the end: the file is there and has nothing in it.
+        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
+        {
+            return [];
+        }
+        catch (AmazonS3Exception ex)
+        {
+            throw new FileStoreException($"The file store could not read a file: {ex.Message}", ex);
+        }
+    }
+
+    public async Task<IReadOnlyDictionary<string, string>?> TagsAsync(string key, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var response = await s3.GetObjectTaggingAsync(
+                new GetObjectTaggingRequest { BucketName = Bucket, Key = key }, cancellationToken);
+            return (response.Tagging ?? []).ToDictionary(tag => tag.Key, tag => tag.Value);
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+        catch (AmazonS3Exception ex)
+        {
+            throw new FileStoreException($"The file store could not be asked about a file's labels: {ex.Message}", ex);
+        }
+    }
+
     public async Task DeleteAsync(IReadOnlyCollection<string> keys, CancellationToken cancellationToken = default)
     {
         foreach (var batch in keys.Chunk(MaxKeysPerDelete))
@@ -111,6 +157,16 @@ public static class S3FileStoreServiceCollectionExtensions
         {
             services.TryAddSingleton<IAmazonS3>(_ => new AmazonS3Client());
             services.TryAddSingleton<IFileStore>(provider => new S3FileStore(
+                provider.GetRequiredService<IAmazonS3>(), bucket(provider), provider.GetService<TimeProvider>()));
+            return services;
+        }
+
+        // A second store beside the first, in a bucket of its own, asked for by name with
+        // [FromKeyedServices(name)].
+        public IServiceCollection AddS3FileStore(string name, Func<IServiceProvider, string> bucket)
+        {
+            services.TryAddSingleton<IAmazonS3>(_ => new AmazonS3Client());
+            services.TryAddKeyedSingleton<IFileStore>(name, (provider, _) => new S3FileStore(
                 provider.GetRequiredService<IAmazonS3>(), bucket(provider), provider.GetService<TimeProvider>()));
             return services;
         }

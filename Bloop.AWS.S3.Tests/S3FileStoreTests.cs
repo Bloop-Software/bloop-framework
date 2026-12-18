@@ -42,6 +42,62 @@ public class S3FileStoreTests
         Assert.Equal("identity", query["response-content-encoding"]);
     }
 
+    // Against a stand-in for S3, where BLOOP_TEST_S3 holds the address of one that takes
+    // any keys; reported as skipped without it.
+    [Fact]
+    public async Task TheStartOfAFile_AndItsLabels_AreReadBack_AndAMissingFileHasNeither()
+    {
+        var endpoint = Environment.GetEnvironmentVariable("BLOOP_TEST_S3");
+        Assert.SkipWhen(string.IsNullOrEmpty(endpoint), "BLOOP_TEST_S3 is not set");
+
+        var cancellation = TestContext.Current.CancellationToken;
+        using var s3 = new AmazonS3Client(
+            new BasicAWSCredentials("test", "test"),
+            new AmazonS3Config { ServiceURL = endpoint, ForcePathStyle = true, AuthenticationRegion = "us-east-1" });
+        var bucket = $"bloop-test-{Guid.NewGuid():N}";
+        await s3.PutBucketAsync(new Amazon.S3.Model.PutBucketRequest { BucketName = bucket, UseClientRegion = false }, cancellation);
+        try
+        {
+            var store = new S3FileStore(s3, bucket);
+            await s3.PutObjectAsync(
+                new Amazon.S3.Model.PutObjectRequest { BucketName = bucket, Key = "sites/a/one", ContentBody = "%PDF-1.7 and the rest of it" },
+                cancellation);
+            await s3.PutObjectAsync(
+                new Amazon.S3.Model.PutObjectRequest { BucketName = bucket, Key = "sites/a/empty", ContentBody = "" }, cancellation);
+
+            Assert.Equal("%PDF-1.7", System.Text.Encoding.ASCII.GetString((await store.ReadStartAsync("sites/a/one", 8, cancellation))!));
+            Assert.Equal(27, (await store.ReadStartAsync("sites/a/one", 4096, cancellation))!.Length);
+            Assert.Empty((await store.ReadStartAsync("sites/a/empty", 4096, cancellation))!);
+            Assert.Null(await store.ReadStartAsync("sites/a/missing", 8, cancellation));
+
+            Assert.Empty((await store.TagsAsync("sites/a/one", cancellation))!);
+            await s3.PutObjectTaggingAsync(
+                new Amazon.S3.Model.PutObjectTaggingRequest
+                {
+                    BucketName = bucket,
+                    Key = "sites/a/one",
+                    Tagging = new Amazon.S3.Model.Tagging
+                    {
+                        TagSet = [new Amazon.S3.Model.Tag { Key = "GuardDutyMalwareScanStatus", Value = "NO_THREATS_FOUND" }],
+                    },
+                },
+                cancellation);
+            Assert.Equal("NO_THREATS_FOUND", (await store.TagsAsync("sites/a/one", cancellation))!["GuardDutyMalwareScanStatus"]);
+            Assert.Null(await store.TagsAsync("sites/a/missing", cancellation));
+        }
+        finally
+        {
+            await RemoveAsync(s3, bucket);
+        }
+    }
+
+    private static async Task RemoveAsync(AmazonS3Client s3, string bucket)
+    {
+        foreach (var key in new[] { "sites/a/one", "sites/a/empty" })
+            await s3.DeleteObjectAsync(bucket, key);
+        await s3.DeleteBucketAsync(bucket);
+    }
+
     [Theory]
     [InlineData("a.png", "attachment; filename=\"a.png\"; filename*=UTF-8''a.png")]
     [InlineData("x\".html\r\nSet-Cookie: a", "attachment; filename=\"x_.html__Set-Cookie_ a\"; filename*=UTF-8''x%22.html%0D%0ASet-Cookie%3A%20a")]

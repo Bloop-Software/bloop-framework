@@ -123,6 +123,25 @@ public interface IVideoPicker
     Task<PickedFile?> PickAsync(CancellationToken cancellationToken = default);
 }
 
+// A kind of file a person may be asked for: the ending of its name, with the dot, and the
+// type it is sent as.
+public sealed record PickableFileType(string Extension, string ContentType);
+
+// Implemented by the UI layer: asks the person for one file of theirs, of one of the kinds
+// named. A platform may offer more than was asked for, so what comes back is checked by
+// its name all the same.
+public interface IFilePicker
+{
+    bool CanPick { get; }
+
+    // True where this picker also shows the person's photo library, so that photos and
+    // videos need no picker of their own beside it.
+    bool ReachesPhotos { get; }
+
+    // Null when the person chose none.
+    Task<PickedFile?> PickAsync(IReadOnlyList<PickableFileType> types, CancellationToken cancellationToken = default);
+}
+
 // Implemented by the UI layer: hands a web address to the system, which opens it in the
 // browser or in whichever app takes such addresses. Nothing but a web address is handed
 // over, since another kind could start a program on the device.
