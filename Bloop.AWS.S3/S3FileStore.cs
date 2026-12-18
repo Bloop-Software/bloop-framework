@@ -1,0 +1,118 @@
+using Amazon.S3;
+using Amazon.S3.Model;
+using Bloop.Files;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using System.Net;
+
+namespace Bloop.AWS.S3;
+
+// Files in one S3 bucket, reached through presigned addresses. The bucket stays private:
+// an address is signed with the service's own credentials and works only for the one
+// object, the one method and, for an upload, the one content type and length it was made
+// for, since both are among the headers the signature covers.
+public sealed class S3FileStore(IAmazonS3 s3, string bucket, TimeProvider? timeProvider = null) : IFileStore
+{
+    public const int MaxKeysPerDelete = 1000;
+
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    public string Bucket { get; } = bucket;
+
+    public Uri UploadAddress(string key, string contentType, long size, TimeSpan validFor)
+    {
+        var request = new GetPreSignedUrlRequest
+        {
+            BucketName = Bucket,
+            Key = key,
+            Verb = HttpVerb.PUT,
+            Protocol = Protocol.HTTPS,
+            ContentType = contentType,
+            Expires = _timeProvider.GetUtcNow().UtcDateTime + validFor,
+        };
+        request.Headers.ContentLength = size;
+        return new Uri(s3.GetPreSignedURL(request));
+    }
+
+    public Uri DownloadAddress(string key, string fileName, string contentType, TimeSpan validFor) => new(s3.GetPreSignedURL(
+        new GetPreSignedUrlRequest
+        {
+            BucketName = Bucket,
+            Key = key,
+            Verb = HttpVerb.GET,
+            Protocol = Protocol.HTTPS,
+            Expires = _timeProvider.GetUtcNow().UtcDateTime + validFor,
+            ResponseHeaderOverrides = new ResponseHeaderOverrides
+            {
+                ContentType = contentType,
+                ContentDisposition = ContentDisposition(fileName),
+                ContentEncoding = "identity",
+            },
+        }));
+
+    public async Task<StoredFile?> FindAsync(string key, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var metadata = await s3.GetObjectMetadataAsync(Bucket, key, cancellationToken);
+            return new StoredFile(metadata.ContentLength, metadata.Headers.ContentType);
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+        catch (AmazonS3Exception ex)
+        {
+            throw new FileStoreException($"The file store could not be asked about a file: {ex.Message}", ex);
+        }
+    }
+
+    public async Task DeleteAsync(IReadOnlyCollection<string> keys, CancellationToken cancellationToken = default)
+    {
+        foreach (var batch in keys.Chunk(MaxKeysPerDelete))
+        {
+            try
+            {
+                var response = await s3.DeleteObjectsAsync(
+                    new DeleteObjectsRequest
+                    {
+                        BucketName = Bucket,
+                        Quiet = true,
+                        Objects = [.. batch.Select(key => new KeyVersion { Key = key })],
+                    },
+                    cancellationToken);
+
+                if (response.DeleteErrors is { Count: > 0 } refused)
+                    throw new FileStoreException($"The file store did not delete {refused.Count} files: {refused[0].Message}");
+            }
+            catch (AmazonS3Exception ex)
+            {
+                throw new FileStoreException($"The file store did not delete {batch.Length} files: {ex.Message}", ex);
+            }
+        }
+    }
+
+    // The name is the sender's own, so only what is safe inside a quoted header value is
+    // kept, and the full name goes alongside in the encoded form browsers prefer.
+    public static string ContentDisposition(string fileName)
+    {
+        var plain = new string([.. fileName.Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or ' ' ? c : '_')]);
+        return $"attachment; filename=\"{plain}\"; filename*=UTF-8''{Uri.EscapeDataString(fileName)}";
+    }
+}
+
+public static class S3FileStoreServiceCollectionExtensions
+{
+    extension(IServiceCollection services)
+    {
+        // Keeps files in the bucket whose name bucket gives, read once, when the store is
+        // first needed. A store the host registered first is kept.
+        public IServiceCollection AddS3FileStore(Func<IServiceProvider, string> bucket)
+        {
+            services.TryAddSingleton<IAmazonS3>(_ => new AmazonS3Client());
+            services.TryAddSingleton<IFileStore>(provider => new S3FileStore(
+                provider.GetRequiredService<IAmazonS3>(), bucket(provider), provider.GetService<TimeProvider>()));
+            return services;
+        }
+    }
+}
