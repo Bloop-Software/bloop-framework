@@ -97,6 +97,44 @@ public interface IPicturePicker
     Task<byte[]?> PickAsync(int maxSide, CancellationToken cancellationToken = default);
 }
 
+// A file the person picked, read from where it lies rather than held in memory. Disposing
+// it lets go of whatever the picker made for the handing over, such as a copy.
+public sealed class PickedFile(
+    string name, string? contentType, long length, Func<CancellationToken, Task<Stream>> open, Action? release = null) : IDisposable
+{
+    public string Name { get; } = name;
+
+    // Null where the platform does not say.
+    public string? ContentType { get; } = contentType;
+
+    public long Length { get; } = length;
+
+    public Task<Stream> OpenReadAsync(CancellationToken cancellationToken = default) => open(cancellationToken);
+
+    public void Dispose() => release?.Invoke();
+}
+
+// Implemented by the UI layer: asks the person for a video of theirs.
+public interface IVideoPicker
+{
+    bool CanPick { get; }
+
+    // Null when the person chose none.
+    Task<PickedFile?> PickAsync(CancellationToken cancellationToken = default);
+}
+
+// Implemented by the UI layer: hands a web address to the system, which opens it in the
+// browser or in whichever app takes such addresses. Nothing but a web address is handed
+// over, since another kind could start a program on the device.
+public interface ILinkOpener
+{
+    // False when nothing on the device opens it.
+    Task<bool> OpenAsync(Uri address);
+
+    static bool IsWebAddress(Uri address) =>
+        address.IsAbsoluteUri && (address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp);
+}
+
 // Implemented by the UI layer: lets the person place a picture of theirs in a circle, moving
 // and enlarging it until the part they want shows.
 public interface IPictureCropper

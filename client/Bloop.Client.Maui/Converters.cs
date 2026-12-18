@@ -71,6 +71,15 @@ public sealed class HexColourConverter : OneWayConverter
         value is string text && Color.TryParse(text, out var colour) ? colour : null;
 }
 
+// A picture's file, as a view model holds it, for an Image to show.
+public sealed class PictureConverter : OneWayConverter
+{
+    public static readonly PictureConverter Instance = new();
+
+    public override object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is byte[] { Length: > 0 } file ? ImageSource.FromStream(() => new MemoryStream(file)) : null;
+}
+
 // Decimal view-model values for controls, such as Stepper, that only take a double.
 public sealed class DecimalConverter : IValueConverter
 {
