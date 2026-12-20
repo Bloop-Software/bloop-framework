@@ -25,6 +25,7 @@ public class S3FileStoreTests
         Assert.Equal("900", query["X-Amz-Expires"]);
         Assert.Contains("content-type", query["X-Amz-SignedHeaders"]!.Split(';'));
         Assert.Contains("content-length", query["X-Amz-SignedHeaders"]!.Split(';'));
+        Assert.Contains("if-none-match", query["X-Amz-SignedHeaders"]!.Split(';'));
         Assert.NotEmpty(query["X-Amz-Signature"]!);
     }
 
@@ -89,6 +90,48 @@ public class S3FileStoreTests
             Assert.Equal(27, (await store.FindAsync("sites/a/one", cancellation))!.Size);
             Assert.True(await store.MoveToColdAsync("sites/a/one", cancellation));
             Assert.False(await store.MoveToColdAsync("sites/a/missing", cancellation));
+        }
+        finally
+        {
+            await RemoveAsync(s3, bucket);
+        }
+    }
+
+    // Against the same stand-in. The address is signed for HTTPS, which a stand-in on
+    // plain HTTP does not speak; the scheme is not among what the signature covers.
+    [Fact]
+    public async Task AnUploadAddress_TakesOneFile_AndRefusesASecond()
+    {
+        var endpoint = Environment.GetEnvironmentVariable("BLOOP_TEST_S3");
+        Assert.SkipWhen(string.IsNullOrEmpty(endpoint), "BLOOP_TEST_S3 is not set");
+
+        var cancellation = TestContext.Current.CancellationToken;
+        using var s3 = new AmazonS3Client(
+            new BasicAWSCredentials("test", "test"),
+            new AmazonS3Config { ServiceURL = endpoint, ForcePathStyle = true, AuthenticationRegion = "us-east-1" });
+        var bucket = $"bloop-test-{Guid.NewGuid():N}";
+        await s3.PutBucketAsync(new Amazon.S3.Model.PutBucketRequest { BucketName = bucket, UseClientRegion = false }, cancellation);
+        try
+        {
+            var store = new S3FileStore(s3, bucket);
+            var address = new UriBuilder(store.UploadAddress("sites/a/one", "text/plain", 5, TimeSpan.FromMinutes(2)))
+            {
+                Scheme = new Uri(endpoint!).Scheme,
+            }.Uri;
+            using var http = new HttpClient();
+
+            async Task<System.Net.HttpStatusCode> SendAsync(string body)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Put, address) { Content = new StringContent(body) };
+                request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/plain");
+                request.Headers.TryAddWithoutValidation(Bloop.Files.FileUploads.WriteOnceHeader, Bloop.Files.FileUploads.WriteOnceValue);
+                using var response = await http.SendAsync(request, cancellation);
+                return response.StatusCode;
+            }
+
+            Assert.Equal(System.Net.HttpStatusCode.OK, await SendAsync("first"));
+            Assert.Equal(System.Net.HttpStatusCode.PreconditionFailed, await SendAsync("again"));
+            Assert.Equal("first", System.Text.Encoding.ASCII.GetString((await store.ReadStartAsync("sites/a/one", 16, cancellation))!));
         }
         finally
         {

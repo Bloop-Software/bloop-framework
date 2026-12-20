@@ -10,7 +10,8 @@ namespace Bloop.AWS.S3;
 // Files in one S3 bucket, reached through presigned addresses. The bucket stays private:
 // an address is signed with the service's own credentials and works only for the one
 // object, the one method and, for an upload, the one content type and length it was made
-// for, since both are among the headers the signature covers.
+// for, since both are among the headers the signature covers. So is the header that makes
+// S3 refuse a file where one is already stored, which whoever uploads has to send.
 public sealed class S3FileStore(IAmazonS3 s3, string bucket, TimeProvider? timeProvider = null) : IFileStore
 {
     public const int MaxKeysPerDelete = 1000;
@@ -31,6 +32,8 @@ public sealed class S3FileStore(IAmazonS3 s3, string bucket, TimeProvider? timeP
             Expires = _timeProvider.GetUtcNow().UtcDateTime + validFor,
         };
         request.Headers.ContentLength = size;
+        // With this header S3 takes the file only if nothing is stored under the key yet.
+        request.Headers[FileUploads.WriteOnceHeader] = FileUploads.WriteOnceValue;
         return new Uri(s3.GetPreSignedURL(request));
     }
 
