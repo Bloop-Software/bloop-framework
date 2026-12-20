@@ -84,6 +84,11 @@ public class S3FileStoreTests
                 cancellation);
             Assert.Equal("NO_THREATS_FOUND", (await store.TagsAsync("sites/a/one", cancellation))!["GuardDutyMalwareScanStatus"]);
             Assert.Null(await store.TagsAsync("sites/a/missing", cancellation));
+
+            Assert.True(await store.MoveToColdAsync("sites/a/one", cancellation));
+            Assert.Equal(27, (await store.FindAsync("sites/a/one", cancellation))!.Size);
+            Assert.True(await store.MoveToColdAsync("sites/a/one", cancellation));
+            Assert.False(await store.MoveToColdAsync("sites/a/missing", cancellation));
         }
         finally
         {
