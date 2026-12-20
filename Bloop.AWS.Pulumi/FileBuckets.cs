@@ -114,7 +114,7 @@ public static class FileBuckets
                     {
                         AllowedMethods = { "GET", "PUT" },
                         AllowedOrigins = origins.ToList(),
-                        AllowedHeaders = { "content-type" },
+                        AllowedHeaders = { "content-type", "if-none-match" },
                         MaxAgeSeconds = 3600,
                     },
                 },
