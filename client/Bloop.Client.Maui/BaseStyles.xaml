@@ -148,6 +148,12 @@
     <Setter Property="VerticalOptions" Value="Center" />
     <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SecondaryLight}, Dark={StaticResource SecondaryDark}}" />
   </Style>
+  <Style x:Key="RowDatePicker" TargetType="DatePicker">
+    <Setter Property="FontSize" Value="{OnPlatform Default=15, iOS=17, MacCatalyst=17, Android=17}" />
+    <Setter Property="VerticalOptions" Value="Center" />
+    <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SecondaryLight}, Dark={StaticResource SecondaryDark}}" />
+    <Setter Property="maui:Field.IsBare" Value="True" />
+  </Style>
   <!-- A field in a grouped row or a card, which is its box. -->
   <Style x:Key="RowEntry" TargetType="Entry">
     <Setter Property="FontSize" Value="{OnPlatform Default=15, iOS=17, MacCatalyst=17, Android=17}" />
