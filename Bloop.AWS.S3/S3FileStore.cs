@@ -113,6 +113,41 @@ public sealed class S3FileStore(IAmazonS3 s3, string bucket, TimeProvider? timeP
         }
     }
 
+    // Glacier Instant Retrieval: the same addresses fetch the file at once, and S3 charges
+    // for each gigabyte fetched. The file is copied onto itself in the new class, which a
+    // bucket that keeps no versions takes as a move. One already there is left alone, as
+    // copying it again would start its minimum storage time afresh.
+    public async Task<bool> MoveToColdAsync(string key, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var metadata = await s3.GetObjectMetadataAsync(Bucket, key, cancellationToken);
+            if (metadata.StorageClass == S3StorageClass.GlacierInstantRetrieval)
+                return true;
+
+            await s3.CopyObjectAsync(
+                new CopyObjectRequest
+                {
+                    SourceBucket = Bucket,
+                    SourceKey = key,
+                    DestinationBucket = Bucket,
+                    DestinationKey = key,
+                    StorageClass = S3StorageClass.GlacierInstantRetrieval,
+                    MetadataDirective = S3MetadataDirective.COPY,
+                },
+                cancellationToken);
+            return true;
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return false;
+        }
+        catch (AmazonS3Exception ex)
+        {
+            throw new FileStoreException($"The file store could not move a file to cold storage: {ex.Message}", ex);
+        }
+    }
+
     public async Task DeleteAsync(IReadOnlyCollection<string> keys, CancellationToken cancellationToken = default)
     {
         foreach (var batch in keys.Chunk(MaxKeysPerDelete))

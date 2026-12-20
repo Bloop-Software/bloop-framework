@@ -26,6 +26,11 @@ public interface IFileStore
     // nothing has been stored under the key.
     Task<IReadOnlyDictionary<string, string>?> TagsAsync(string key, CancellationToken cancellationToken = default);
 
+    // Moves the file to the store's cold class: kept for less, and fetched from a
+    // DownloadAddress as before, but each fetch is then charged for. False when nothing
+    // has been stored under the key.
+    Task<bool> MoveToColdAsync(string key, CancellationToken cancellationToken = default);
+
     Task DeleteAsync(IReadOnlyCollection<string> keys, CancellationToken cancellationToken = default);
 }
 
