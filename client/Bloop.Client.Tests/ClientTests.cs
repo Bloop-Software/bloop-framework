@@ -560,6 +560,21 @@ public class SecureStoreTests
         Directory.Delete(Path.GetDirectoryName(directory)!, recursive: true);
     }
 
+    [Fact]
+    public async Task FileStore_KeepsItsFilesInTheFolderItIsGiven()
+    {
+        var folder = Path.Combine(Directory.CreateTempSubdirectory("bloop-tests-").FullName, "store");
+
+        await new FileSecureStore(new DirectoryInfo(folder)).SetAsync("k", "v");
+
+        Assert.Equal("v", await new FileSecureStore(new DirectoryInfo(folder)).GetAsync("k"));
+        Assert.Single(Directory.GetFiles(folder));
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Directory.GetFiles(folder).Single()));
+
+        Directory.Delete(Path.GetDirectoryName(folder)!, recursive: true);
+    }
+
     private static string NewFolder(params (string Path, string Content)[] files)
     {
         var folder = Directory.CreateTempSubdirectory("bloop-tests-").FullName;

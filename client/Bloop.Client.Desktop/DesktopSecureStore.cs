@@ -113,12 +113,20 @@ public static class DesktopSecureStore
 
 // Values are stored unencrypted, protected only by file permissions. A development
 // fallback, not a credential vault.
-public sealed class FileSecureStore(string applicationName) : ISecureStore
+public sealed class FileSecureStore : ISecureStore
 {
     private const UnixFileMode OwnerOnlyFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const UnixFileMode OwnerOnlyDirectory = OwnerOnlyFile | UnixFileMode.UserExecute;
 
-    private readonly string _directory = Path.Combine(DesktopSecureStore.DataDirectory(applicationName), "store");
+    private readonly string _directory;
+
+    public FileSecureStore(string applicationName)
+        : this(new DirectoryInfo(Path.Combine(DesktopSecureStore.DataDirectory(applicationName), "store")))
+    {
+    }
+
+    // For an app that keeps its data somewhere other than the desktop apps' folder.
+    public FileSecureStore(DirectoryInfo directory) => _directory = directory.FullName;
 
     public async Task<string?> GetAsync(string key)
     {
