@@ -21,6 +21,13 @@ public sealed class KeychainSecureStore : ISecureStore
         ForgetAnEarlierInstall();
     }
 
+    // macOS opens the Keychain only to an app that a provisioning profile entitles to it,
+    // which a Mac build signed by no team is not. A read of what is not there is answered
+    // as usual even then, so the question is put as a removal.
+    public static bool IsAvailable(string service) =>
+        SecKeyChain.Remove(new SecRecord(SecKind.GenericPassword) { Service = service, Account = "availability" })
+            != SecStatusCode.MissingEntitlement;
+
     private void ForgetAnEarlierInstall()
     {
         var defaults = NSUserDefaults.StandardUserDefaults;
