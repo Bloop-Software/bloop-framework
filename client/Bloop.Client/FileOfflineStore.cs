@@ -9,9 +9,12 @@ namespace Bloop.Client;
 // platform's secure store. Clearing deletes the files and then the key, so a file that
 // could not be deleted can no longer be read. Past maxFiles copies, the oldest go.
 [UnsupportedOSPlatform("browser")]
-public sealed class FileOfflineStore(string folder, ISecureStore keys, int maxFiles = 1000) : IOfflineStore
+public sealed class FileOfflineStore(
+    string folder, ISecureStore keys, int maxFiles = 1000, string keyName = FileOfflineStore.CopiesKeyName) : IOfflineStore
 {
-    private const string KeyName = "bloop.offline-copies";
+    // A store kept apart from the copies has a key of its own, which clearing the copies leaves alone.
+    public const string CopiesKeyName = "bloop.offline-copies";
+
     private const int KeySize = 32;
     private const int BlockSize = 16;
     private const int TagSize = 32;
@@ -76,7 +79,7 @@ public sealed class FileOfflineStore(string folder, ISecureStore keys, int maxFi
         {
         }
 
-        await keys.RemoveAsync(KeyName);
+        await keys.RemoveAsync(keyName);
     }
 
     private string PathFor(string key) =>
@@ -87,14 +90,14 @@ public sealed class FileOfflineStore(string folder, ISecureStore keys, int maxFi
         if (_key != null)
             return _key;
 
-        if (await keys.GetAsync(KeyName) is { } stored && TryDecode(stored) is { } existing)
+        if (await keys.GetAsync(keyName) is { } stored && TryDecode(stored) is { } existing)
             return _key = existing;
 
         if (!create)
             return null;
 
         var created = RandomNumberGenerator.GetBytes(KeySize * 2);
-        await keys.SetAsync(KeyName, Base64Url.EncodeToString(created));
+        await keys.SetAsync(keyName, Base64Url.EncodeToString(created));
         return _key = created;
     }
 
