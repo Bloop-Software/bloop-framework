@@ -16,4 +16,7 @@ public static class BrowserClient
 
     // The address the page was opened at.
     public static string Origin => BrowserInterop.Origin();
+
+    // Calls back each time the page comes back into view, for as long as it is open.
+    public static void WhenShown(Action shown) => BrowserInterop.WhenShown(shown);
 }
