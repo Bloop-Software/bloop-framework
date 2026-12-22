@@ -187,3 +187,32 @@ export function stopListeningForSignIn() {
         channel = null;
     }
 }
+
+// The build the site serves now, as its build.json names it. Empty when the site cannot be
+// asked or names none.
+export async function latestBuild() {
+    try {
+        const response = await fetch("./build.json", { cache: "no-cache" });
+        if (!response.ok) {
+            return "";
+        }
+        const named = await response.json();
+        return typeof named.build === "string" ? named.build : "";
+    } catch {
+        return "";
+    }
+}
+
+export function reload() {
+    globalThis.location.reload();
+}
+
+// A tab can come back into view without the window gaining focus, and the other way round.
+export function whenShown(shown) {
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+            shown();
+        }
+    });
+    globalThis.addEventListener("focus", () => shown());
+}

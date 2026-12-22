@@ -18,4 +18,8 @@
     </EmbeddedResource>
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\..\Bloop\Bloop.csproj" />
+  </ItemGroup>
+
 </Project>

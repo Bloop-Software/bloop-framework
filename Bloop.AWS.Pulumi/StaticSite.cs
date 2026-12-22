@@ -8,6 +8,15 @@ namespace Bloop.AWS.Deploy;
 // A file is either text given here or one read from disk at SourcePath.
 public sealed record SiteFile(string Key, Input<string>? Content, string ContentType, string? SourcePath = null)
 {
+    public const string BrieflyCached = "max-age=300";
+
+    // Kept by browsers and by the distribution, but asked after before each use. For a file
+    // whose name stays the same from one publish to the next while the files it names change,
+    // which an old copy would send looking for files that are gone.
+    public const string AlwaysChecked = "no-cache";
+
+    public string CacheControl { get; init; } = BrieflyCached;
+
     // Every file under a folder, keyed by its path within it. Precompressed copies are left
     // out: S3 cannot choose between them, and CloudFront compresses on its own.
     public static IReadOnlyList<SiteFile> FromFolder(string folder) =>
@@ -96,7 +105,7 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
                 Bucket = bucket.Id,
                 Key = file.Key.TrimStart('/'),
                 ContentType = file.ContentType,
-                CacheControl = "max-age=300",
+                CacheControl = file.CacheControl,
             };
 
             if (file.SourcePath is { } source)

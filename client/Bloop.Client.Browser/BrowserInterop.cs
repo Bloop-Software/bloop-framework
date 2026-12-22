@@ -57,4 +57,13 @@ internal static partial class BrowserInterop
 
     [JSImport("stopListeningForSignIn", Module)]
     public static partial void StopListeningForSignIn();
+
+    [JSImport("latestBuild", Module)]
+    public static partial Task<string> LatestBuildAsync();
+
+    [JSImport("reload", Module)]
+    public static partial void Reload();
+
+    [JSImport("whenShown", Module)]
+    public static partial void WhenShown([JSMarshalAs<JSType.Function>] Action shown);
 }
