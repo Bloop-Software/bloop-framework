@@ -21,6 +21,10 @@ public sealed class PageSection<TKey>
     // Asked each time the list is drawn; a part without it always shows.
     public Func<bool>? IsShown { get; init; }
 
+    // Asked each time the list is drawn. A part that is not available stays in the list,
+    // greyed out, and cannot be opened or run.
+    public Func<bool>? IsAvailable { get; init; }
+
     public bool IsDestructive { get; init; }
 
     // Draws a line above, to set what follows apart.
@@ -37,6 +41,8 @@ public class SectionedPage<TKey> : ContentPage
 
     private const double ListWidth = 264;
 
+    private const double UnavailableOpacity = 0.38;
+
     private readonly IReadOnlyList<PageSection<TKey>> _sections;
     private readonly Dictionary<TKey, View> _views = [];
     private readonly Dictionary<TKey, BoxView> _marks = [];
@@ -52,6 +58,7 @@ public class SectionedPage<TKey> : ContentPage
     private bool? _wide;
     private bool _leaving;
     private TKey? _selected;
+    private string? _note;
 
     public SectionedPage(string title, IReadOnlyList<PageSection<TKey>> sections, string closeText)
     {
@@ -83,6 +90,20 @@ public class SectionedPage<TKey> : ContentPage
 
     public bool IsWide => _wide == true;
 
+    // A line above the list, such as why some of its parts are greyed out.
+    public string? Note
+    {
+        get => _note;
+        set
+        {
+            if (_note == value)
+                return;
+
+            _note = value;
+            Refresh();
+        }
+    }
+
     // Shows a part, or the list of them where the list is a page of its own.
     public void Select(TKey? key)
     {
@@ -103,12 +124,17 @@ public class SectionedPage<TKey> : ContentPage
         _marks.Clear();
         _chevrons.Clear();
 
+        if (!string.IsNullOrEmpty(_note))
+            _list.Add(NoteLabel(_note));
+
+        var any = false;
         foreach (var section in _sections.Where(s => s.IsShown?.Invoke() != false))
         {
-            if (section.StartsGroup && _list.Count > 0)
+            if (section.StartsGroup && any)
                 _list.Add(Separator());
 
             _list.Add(Row(section));
+            any = true;
         }
 
         if (_selected is { } selected && !IsAvailable(selected))
@@ -167,11 +193,14 @@ public class SectionedPage<TKey> : ContentPage
         ChooseByPerson(null);
     }
 
+    private static bool CanBeUsed(PageSection<TKey> section) =>
+        section.IsShown?.Invoke() != false && section.IsAvailable?.Invoke() != false;
+
     private bool IsAvailable(TKey key) =>
-        _sections.Any(s => Nullable.Equals(s.Key, key) && s.CreateView != null && s.IsShown?.Invoke() != false);
+        _sections.Any(s => Nullable.Equals(s.Key, key) && s.CreateView != null && CanBeUsed(s));
 
     private TKey? FirstView() =>
-        _sections.FirstOrDefault(s => s is { Key: not null, CreateView: not null } && s.IsShown?.Invoke() != false)?.Key;
+        _sections.FirstOrDefault(s => s is { Key: not null, CreateView: not null } && CanBeUsed(s))?.Key;
 
     private void ChooseByPerson(TKey? key)
     {
@@ -251,11 +280,12 @@ public class SectionedPage<TKey> : ContentPage
             BackgroundColor = Colors.Transparent,
         };
 
+        var available = section.IsAvailable?.Invoke() != false;
         var mark = new BoxView { CornerRadius = 8, Opacity = 0.16, IsVisible = false };
         mark.SetAppThemeColor(BoxView.ColorProperty, Color.FromArgb("#007AFF"), Color.FromArgb("#0A84FF"));
         Grid.SetColumnSpan(mark, 3);
         row.Add(mark);
-        if (section is { Key: { } key, CreateView: not null })
+        if (available && section is { Key: { } key, CreateView: not null })
         {
             _marks[key] = mark;
 
@@ -306,6 +336,13 @@ public class SectionedPage<TKey> : ContentPage
         row.Add(icon);
         row.Add(label, 1);
 
+        if (!available)
+        {
+            icon.Opacity = label.Opacity = UnavailableOpacity;
+            SemanticProperties.SetDescription(label, section.Title);
+            return row;
+        }
+
         var button = new Button
         {
             StyleClass = ["TapArea"],
@@ -316,6 +353,13 @@ public class SectionedPage<TKey> : ContentPage
         row.Add(button);
 
         return row;
+    }
+
+    private static Label NoteLabel(string text)
+    {
+        var note = new Label { Text = text, Margin = new Thickness(12, 4, 12, 10) };
+        note.SetDynamicResource(StyleProperty, "Caption");
+        return note;
     }
 
     private static BoxView Separator()
