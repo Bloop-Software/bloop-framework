@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace Bloop.Client;
@@ -42,7 +43,8 @@ public sealed class AppStoreSource(
             if (!VersionNumbers.IsBelow(running.Version, version))
                 return null;
 
-            if (DateTimeOffset.TryParse(Text(app, "currentVersionReleaseDate"), out var released)
+            if (DateTimeOffset.TryParse(
+                    Text(app, "currentVersionReleaseDate"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var released)
                 && timeProvider.GetUtcNow() - released < Settled)
             {
                 return null;

@@ -127,10 +127,11 @@ public sealed class AppUpdateWatcher(
                 state.CheckedAt = now;
                 Keep(state);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                // It could not tell, for want of a connection or of the store: what it found
-                // before stands, and the next occasion asks again.
+                // It could not tell, for want of a connection or of the store, or the request
+                // timed out, which HttpClient reports as a cancellation nobody asked for:
+                // what it found before stands, and the next occasion asks again.
             }
             finally
             {

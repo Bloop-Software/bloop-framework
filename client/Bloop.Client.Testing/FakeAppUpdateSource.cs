@@ -14,6 +14,9 @@ public sealed class FakeAppUpdateSource(string name = "store", TimeSpan? every =
     // It cannot tell, as with no connection.
     public bool Fails { get; set; }
 
+    // The request ran out of time, which HttpClient reports as a cancellation.
+    public bool TimesOut { get; set; }
+
     public int Checks { get; private set; }
 
     public List<AppUpdate> Applied { get; } = [];
@@ -21,6 +24,9 @@ public sealed class FakeAppUpdateSource(string name = "store", TimeSpan? every =
     public Task<AppUpdate?> CheckAsync(CancellationToken cancellationToken = default)
     {
         Checks++;
+        if (TimesOut)
+            return Task.FromException<AppUpdate?>(new TaskCanceledException("The request timed out"));
+
         return Fails ? Task.FromException<AppUpdate?>(new HttpRequestException("No connection")) : Task.FromResult(Latest);
     }
 

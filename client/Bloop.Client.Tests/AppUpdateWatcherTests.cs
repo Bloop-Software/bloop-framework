@@ -190,6 +190,24 @@ public class AppUpdateWatcherTests
     }
 
     [Fact]
+    public async Task ASourceThatRunsOutOfTime_IsPassedOver_AndTheOthersAreStillAsked()
+    {
+        var site = new FakeAppUpdateSource("site", Minute) { Latest = new AppUpdate("1.1") };
+        _store.TimesOut = true;
+        var watcher = Watch("1.0", _store, site);
+
+        await watcher.StartAsync();
+
+        Assert.Equal(new AppUpdate("1.1"), watcher.Update);
+        Assert.Equal((1, 1), (_store.Checks, site.Checks));
+
+        _store.TimesOut = false;
+        _store.Latest = new AppUpdate("1.2");
+        await watcher.ReturnedAsync();
+        Assert.Equal(2, _store.Checks);
+    }
+
+    [Fact]
     public async Task ComingBackBeforeTheStart_AsksNothing()
     {
         var watcher = Watch();
