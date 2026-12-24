@@ -88,7 +88,7 @@ public sealed class Avatar : ContentView
         WidthRequest = HeightRequest = Size;
         _frame.WidthRequest = _frame.HeightRequest = Size;
         _frame.StrokeShape = new RoundRectangle { CornerRadius = IsSquare ? Size * 0.24 : Size / 2 };
-        _frame.BackgroundColor = Colour ?? Neutral;
+        _frame.BackgroundColor = Source == null ? Colour ?? Neutral : Colors.Transparent;
         _initial.Text = Initial;
         _initial.FontSize = Math.Round(Size * 0.44);
         _picture.WidthRequest = _picture.HeightRequest = Size;
