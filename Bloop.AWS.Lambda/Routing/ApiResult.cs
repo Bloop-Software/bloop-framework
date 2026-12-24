@@ -30,6 +30,9 @@ public sealed class ApiResult
 
     public static ApiResult NoContent() => new(HttpStatusCode.NoContent, null, null);
 
+    // Taken in, with nothing to say back.
+    public static ApiResult Accepted() => new(HttpStatusCode.Accepted, null, null);
+
     public static ApiResult Json(HttpStatusCode statusCode, object? value) =>
         new(statusCode, GatewayResponses.Serialize(value), GatewayResponses.JsonContentType);
 
