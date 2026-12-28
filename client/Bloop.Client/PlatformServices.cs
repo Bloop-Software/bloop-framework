@@ -190,6 +190,22 @@ public interface IWebLinkSource
     void Listen(Action<string> opened);
 }
 
+// Where the app runs in a browser's page: the address the page shows. An app keeps it on
+// what is open, so that the address can be copied and the browser's back and forward have
+// somewhere to lead.
+public interface IAddressBar
+{
+    // The path the page is at, which starts with a slash.
+    string Path { get; }
+
+    // Puts the page at a path of its own site, as a new step in the browser's history or in
+    // place of the step it is on. The page is not loaded again.
+    void Show(string path, bool replace);
+
+    // Called with the path that the browser's back or forward moved the page to.
+    void Listen(Action<string> moved);
+}
+
 public sealed class InMemorySecureStore : ISecureStore
 {
     private readonly Dictionary<string, string> _values = [];

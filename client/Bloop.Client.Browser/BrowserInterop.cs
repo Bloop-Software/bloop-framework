@@ -66,4 +66,13 @@ internal static partial class BrowserInterop
 
     [JSImport("whenShown", Module)]
     public static partial void WhenShown([JSMarshalAs<JSType.Function>] Action shown);
+
+    [JSImport("addressPath", Module)]
+    public static partial string AddressPath();
+
+    [JSImport("addressShow", Module)]
+    public static partial void AddressShow(string path, bool replace);
+
+    [JSImport("addressListen", Module)]
+    public static partial void AddressListen([JSMarshalAs<JSType.Function<JSType.String>>] Action<string> moved);
 }

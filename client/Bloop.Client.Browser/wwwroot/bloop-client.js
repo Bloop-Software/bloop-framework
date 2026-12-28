@@ -189,10 +189,11 @@ export function stopListeningForSignIn() {
 }
 
 // The build the site serves now, as its build.json names it. Empty when the site cannot be
-// asked or names none.
+// asked or names none. The file is beside the page, found from this script's own address
+// because the page's address changes as the app moves around.
 export async function latestBuild() {
     try {
-        const response = await fetch("./build.json", { cache: "no-cache" });
+        const response = await fetch(new URL("../../build.json", import.meta.url), { cache: "no-cache" });
         if (!response.ok) {
             return "";
         }
@@ -215,4 +216,22 @@ export function whenShown(shown) {
         }
     });
     globalThis.addEventListener("focus", () => shown());
+}
+
+export function addressPath() {
+    return globalThis.location.pathname;
+}
+
+// Changes the address the page shows without loading it again.
+export function addressShow(path, replace) {
+    if (replace) {
+        history.replaceState(null, "", path);
+    } else {
+        history.pushState(null, "", path);
+    }
+}
+
+// Back and forward move between the addresses addressShow gave the page.
+export function addressListen(moved) {
+    globalThis.addEventListener("popstate", () => moved(globalThis.location.pathname));
 }

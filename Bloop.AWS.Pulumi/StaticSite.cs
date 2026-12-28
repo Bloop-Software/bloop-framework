@@ -52,7 +52,8 @@ public sealed record SiteFile(string Key, Input<string>? Content, string Content
 }
 
 // Rewrites maps a path prefix to the file served for every path under it, such as
-// "/invite/" to "/invite.html" for a page that reads the rest of the path itself.
+// "/invite/" to "/invite.html" for a page that reads the rest of the path itself. A path
+// that does not end in a slash stands for that address alone.
 // FolderIndexes serves /pricing/ and /pricing from /pricing/index.html. NotFoundPage is
 // served, with status 404, for any path that has no file. ContentSecurityPolicy is sent
 // with every response, beside the usual security headers, and stops the site being shown
@@ -269,14 +270,18 @@ public sealed record StaticSite(Aws.CloudFront.Distribution Distribution, Aws.S3
         },
     });
 
-    // Longest prefix first, so a narrower rule wins over a wider one. A folder's index is
-    // tried only for paths no rule matched; a path whose last part has no dot is a folder.
+    // Longest prefix first, so a narrower rule wins over a wider one. A rule for one address
+    // must not take the files whose names start with it. A folder's index is tried only for
+    // paths no rule matched; a path whose last part has no dot is a folder.
     public static string RewriteCode(IReadOnlyDictionary<string, string> rewrites, bool folderIndexes = false)
     {
         var code = new StringBuilder("function handler(event) {\n  var request = event.request;\n");
         foreach (var (prefix, target) in rewrites.OrderByDescending(r => r.Key.Length))
         {
-            code.Append($"  if (request.uri.startsWith({JsonSerializer.Serialize(prefix)})) {{ ")
+            var matches = prefix.EndsWith('/')
+                ? $"request.uri.startsWith({JsonSerializer.Serialize(prefix)})"
+                : $"request.uri === {JsonSerializer.Serialize(prefix)}";
+            code.Append($"  if ({matches}) {{ ")
                 .Append($"request.uri = {JsonSerializer.Serialize(target)}; return request; }}\n");
         }
 
