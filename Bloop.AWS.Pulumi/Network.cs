@@ -7,6 +7,8 @@ namespace Bloop.AWS.Deploy;
 // UseNatGateway false puts a small instance in its place: a fraction of the cost, at the
 // price of patching it and losing outbound access while it restarts. The instance keeps
 // the image it was created from until NatImageId names another, which replaces it.
+// Either way everything leaves from one address that stays the same until the stack moves
+// from one kind of NAT to the other, so a service outside can be told to trust it.
 // InterfaceEndpoints are AWS services, such as "secretsmanager", that the functions then
 // reach inside the VPC instead of through NAT; each is charged by the hour in every zone.
 // FlowLogs keeps a record of every connection in the VPC, accepted or refused, in a
@@ -16,13 +18,15 @@ public sealed record NetworkArgs(
     IReadOnlyList<string>? InterfaceEndpoints = null, bool FlowLogs = false, int FlowLogRetentionDays = 90);
 
 // OutboundRoute is what gives the private subnets a way out. Anything that calls an AWS
-// service or the internet as it starts must wait for it.
+// service or the internet as it starts must wait for it. OutboundAddress is the public
+// address everything in the private subnets is seen to come from.
 public sealed record NetworkResult(
     Aws.Ec2.Vpc Vpc,
     IReadOnlyList<Aws.Ec2.Subnet> PrivateSubnets,
     Aws.Ec2.SecurityGroup FunctionSecurityGroup,
     Aws.Ec2.SecurityGroup DatabaseSecurityGroup,
-    Aws.Ec2.Route OutboundRoute);
+    Aws.Ec2.Route OutboundRoute,
+    Output<string> OutboundAddress);
 
 // A VPC over two availability zones. Functions and the database live in private subnets
 // that nothing on the internet can reach; the functions reach the internet through NAT.
@@ -95,7 +99,7 @@ public static class Network
             Tags = Name(args, "private"),
         }, options);
 
-        var outboundRoute = args.UseNatGateway
+        var (outboundRoute, outboundAddress) = args.UseNatGateway
             ? RouteThroughNatGateway(args, publicSubnet, privateRoutes, internetGateway, options)
             : RouteThroughNatInstance(
                 args, vpc, publicSubnet, privateRoutes, [internetGateway, publicRoute, publicAssociation], options);
@@ -140,7 +144,8 @@ public static class Network
         if (args.FlowLogs)
             CreateFlowLogs(args, vpc, options);
 
-        return new NetworkResult(vpc, privateSubnets, functionSecurityGroup, databaseSecurityGroup, outboundRoute);
+        return new NetworkResult(
+            vpc, privateSubnets, functionSecurityGroup, databaseSecurityGroup, outboundRoute, outboundAddress);
     }
 
     // With its private name on, the service's usual address answers from inside the VPC,
@@ -264,7 +269,7 @@ public static class Network
         },
     });
 
-    private static Aws.Ec2.Route RouteThroughNatGateway(
+    private static (Aws.Ec2.Route Route, Output<string> Address) RouteThroughNatGateway(
         NetworkArgs args, Aws.Ec2.Subnet publicSubnet, Aws.Ec2.RouteTable privateRoutes,
         Aws.Ec2.InternetGateway internetGateway, CustomResourceOptions? options)
     {
@@ -281,15 +286,17 @@ public static class Network
             Tags = Name(args, "nat"),
         }, Dependencies.After(options, internetGateway));
 
-        return new Aws.Ec2.Route("private-internet-route", new Aws.Ec2.RouteArgs
+        var route = new Aws.Ec2.Route("private-internet-route", new Aws.Ec2.RouteArgs
         {
             RouteTableId = privateRoutes.Id,
             DestinationCidrBlock = AnyAddress,
             NatGatewayId = gateway.Id,
         }, options);
+
+        return (route, address.PublicIp);
     }
 
-    private static Aws.Ec2.Route RouteThroughNatInstance(
+    private static (Aws.Ec2.Route Route, Output<string> Address) RouteThroughNatInstance(
         NetworkArgs args, Aws.Ec2.Vpc vpc, Aws.Ec2.Subnet publicSubnet, Aws.Ec2.RouteTable privateRoutes,
         Resource[] wayOut, CustomResourceOptions? options)
     {
@@ -396,12 +403,30 @@ public static class Network
             Tags = Name(args, "nat"),
         }, instanceOptions);
 
-        return new Aws.Ec2.Route("private-internet-route", new Aws.Ec2.RouteArgs
+        // The address the instance is given as it starts is what it installs through, and
+        // would change with every stop or replacement. This one is its own and stays: it
+        // takes the place of the first once attached, and moves to the next instance when
+        // this one is replaced.
+        var address = new Aws.Ec2.Eip("nat-instance-address", new Aws.Ec2.EipArgs
+        {
+            Domain = "vpc",
+            Tags = Name(args, "nat"),
+        }, options);
+
+        new Aws.Ec2.EipAssociation("nat-instance-address-association", new Aws.Ec2.EipAssociationArgs
+        {
+            AllocationId = address.Id,
+            InstanceId = instance.Id,
+        }, options);
+
+        var route = new Aws.Ec2.Route("private-internet-route", new Aws.Ec2.RouteArgs
         {
             RouteTableId = privateRoutes.Id,
             DestinationCidrBlock = AnyAddress,
             NetworkInterfaceId = instance.PrimaryNetworkInterfaceId,
         }, options);
+
+        return (route, address.PublicIp);
     }
 
     // The image id is public information that the parameter store happens to mark secret;
