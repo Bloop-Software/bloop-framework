@@ -21,6 +21,8 @@ internal sealed class PgCatalog : DbContext
 
     public DbSet<CatalogKeyColumn> KeyColumns => Set<CatalogKeyColumn>();
 
+    public DbSet<CatalogExtension> Extensions => Set<CatalogExtension>();
+
     public static async Task<PgCatalog> ForAsync(DbContext context, CancellationToken cancellationToken)
     {
         var catalog = new PgCatalog(new DbContextOptionsBuilder<PgCatalog>()
@@ -77,6 +79,12 @@ internal sealed class PgCatalog : DbContext
             entity.Property(e => e.Schema).HasColumnName("schemaname");
             entity.Property(e => e.Name).HasColumnName("indexname");
         });
+
+        modelBuilder.Entity<CatalogExtension>(entity =>
+        {
+            entity.HasNoKey().ToView("pg_extension", "pg_catalog");
+            entity.Property(e => e.Name).HasColumnName("extname");
+        });
     }
 }
 
@@ -126,5 +134,10 @@ internal sealed class CatalogIndex
 {
     public string Schema { get; set; } = null!;
 
+    public string Name { get; set; } = null!;
+}
+
+internal sealed class CatalogExtension
+{
     public string Name { get; set; } = null!;
 }

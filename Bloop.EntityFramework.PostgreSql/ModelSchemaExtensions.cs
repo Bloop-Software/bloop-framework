@@ -19,9 +19,36 @@ public static class ModelSchemaExtensions
 
     extension(DbContext context)
     {
+        // Creates the PostgreSQL extensions the model declares (HasPostgresExtension) that
+        // the database does not have yet. An index that names an operator class of an
+        // extension, such as gin_trgm_ops, can only be created once this has run.
+        public async Task EnsureExtensionsAsync(CancellationToken cancellationToken = default)
+        {
+            var declared = CreateOperations(context).OfType<AlterDatabaseOperation>()
+                .SelectMany(operation => operation.GetPostgresExtensions())
+                .ToList();
+            if (declared.Count == 0)
+                return;
+
+            await using var catalog = await PgCatalog.ForAsync(context, cancellationToken);
+            var names = declared.Select(e => e.Name).ToList();
+            var existing = await catalog.Extensions
+                .Where(e => names.Contains(e.Name))
+                .Select(e => e.Name)
+                .ToListAsync(cancellationToken);
+
+            var create = new AlterDatabaseOperation();
+            foreach (var extension in declared.Where(e => !existing.Contains(e.Name)))
+                create.GetOrAddPostgresExtension(extension.Schema, extension.Name, extension.Version);
+
+            if (create.GetPostgresExtensions().Count > 0)
+                await ExecuteAsync(context, [create], cancellationToken);
+        }
+
         // Creates the tables of the given entity types that do not exist yet, with their
         // indexes and foreign keys. Listing the types, rather than creating everything in
         // the model, keeps a migration from changing meaning as entities are added later.
+        // The model's extensions are created first, as a new table's indexes may need them.
         public async Task EnsureTablesAsync(Type[] entityClrTypes, CancellationToken cancellationToken = default)
         {
             var wanted = entityClrTypes.Select(type => TableOf(FindEntityType(context, type))).ToHashSet();
@@ -51,6 +78,7 @@ public static class ModelSchemaExtensions
                 })
                 .ToList();
 
+            await context.EnsureExtensionsAsync(cancellationToken);
             await ExecuteAsync(context, operations, cancellationToken);
         }
 
@@ -207,6 +235,12 @@ public static class ModelSchemaExtensions
         {
             await using var catalog = await PgCatalog.ForAsync(context, cancellationToken);
             return await catalog.Indexes.AnyAsync(i => i.Schema == schema && i.Name == indexName, cancellationToken);
+        }
+
+        public async Task<bool> ExtensionExistsAsync(string name, CancellationToken cancellationToken = default)
+        {
+            await using var catalog = await PgCatalog.ForAsync(context, cancellationToken);
+            return await catalog.Extensions.AnyAsync(e => e.Name == name, cancellationToken);
         }
 
         public async Task<bool> ConstraintExistsAsync(

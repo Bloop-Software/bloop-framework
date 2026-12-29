@@ -38,6 +38,15 @@ public class GeneratedSqlTests
         Assert.Contains("DEFAULT ('{}'::jsonb)", sql);
         Assert.Contains("DEFAULT 1", sql);
     }
+
+    [Fact]
+    public void GeneratedSql_CreatesTheModelsExtension_AndTheIndexThatNeedsIt()
+    {
+        var sql = Sql();
+
+        Assert.Contains("CREATE EXTENSION IF NOT EXISTS pg_trgm", sql);
+        Assert.Contains("USING gin (notes gin_trgm_ops)", sql);
+    }
 }
 
 public class RejectedCredentialsDetectorTests
