@@ -83,7 +83,8 @@ public abstract class LambdaHost
         ILambdaContext context,
         CancellationToken cancellationToken,
         Action<RequestContext>? describeRequest,
-        Func<IServiceProvider, CancellationToken, Task<TResult>> invocation)
+        Func<IServiceProvider, CancellationToken, Task<TResult>> invocation,
+        bool flushTelemetry = true)
     {
         ILogger? logger = null;
 
@@ -113,9 +114,18 @@ public abstract class LambdaHost
         }
         finally
         {
-            if (OwnsServices && OwnedProviders.TryGetValue(GetType(), out var provider) && provider.IsValueCreated)
-                provider.Value.GetService<LambdaTelemetry>()?.Flush(context.RemainingTime - FlushMargin);
+            if (flushTelemetry)
+                await FlushTelemetryAsync(context);
         }
+    }
+
+    // For a handler that runs several invocations before it answers and passes
+    // flushTelemetry: false to each: one flush at the end covers them all.
+    protected async Task FlushTelemetryAsync(ILambdaContext context)
+    {
+        if (OwnsServices && OwnedProviders.TryGetValue(GetType(), out var provider) && provider.IsValueCreated
+            && provider.Value.GetService<LambdaTelemetry>() is { } telemetry)
+            await telemetry.FlushAsync(context.RemainingTime - FlushMargin);
     }
 
     // A second is kept back to answer in, or half of what is left when that is less than

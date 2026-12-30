@@ -23,7 +23,9 @@ public class LambdaTelemetryTests
 
         telemetry.Start([.. exporters.Select(exporter => (Func<int, bool>)(timeout =>
         {
-            _flushed.Add((exporter.Name, timeout));
+            lock (_flushed)
+                _flushed.Add((exporter.Name, timeout));
+
             Thread.Sleep(eachTakes);
             return exporter.Finishes;
         }))]);
@@ -31,82 +33,74 @@ public class LambdaTelemetryTests
         return telemetry;
     }
 
+    private IEnumerable<string> Flushed => _flushed.Select(f => f.Name).Order();
+
     [Fact]
-    public void Flush_EverythingFinishes_FlushesEachEveryTime()
+    public async Task Flush_EverythingFinishes_FlushesEachEveryTime()
     {
         var telemetry = Telemetry(Plenty, ("traces", true), ("metrics", true), ("logs", true));
 
-        telemetry.Flush(Plenty);
-        telemetry.Flush(Plenty);
+        await telemetry.FlushAsync(Plenty);
+        await telemetry.FlushAsync(Plenty);
 
-        Assert.Equal(["traces", "metrics", "logs", "traces", "metrics", "logs"], _flushed.Select(f => f.Name));
-        Assert.All(_flushed, f => Assert.InRange(f.Timeout, 1, 2000));
+        Assert.Equal(["logs", "logs", "metrics", "metrics", "traces", "traces"], Flushed);
+        Assert.All(_flushed, f => Assert.Equal(2000, f.Timeout));
     }
 
     [Fact]
-    public void Flush_EachIsGivenOnlyWhatTheOnesBeforeItLeftOfTheBudget()
+    public async Task Flush_WaitsForTheSlowestExport_NotForOneAfterAnother()
     {
-        var telemetry = Telemetry(Plenty, eachTakes: TimeSpan.FromMilliseconds(150), ("traces", true), ("metrics", true), ("logs", true));
+        var telemetry = Telemetry(Plenty, eachTakes: TimeSpan.FromMilliseconds(300), ("traces", true), ("metrics", true), ("logs", true));
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
 
-        telemetry.Flush(Plenty);
+        await telemetry.FlushAsync(Plenty);
 
-        Assert.Equal(["traces", "metrics", "logs"], _flushed.Select(f => f.Name));
-        Assert.InRange(_flushed[1].Timeout, 1, 1850);
-        Assert.InRange(_flushed[2].Timeout, 1, 1700);
+        Assert.Equal(["logs", "metrics", "traces"], Flushed);
+        Assert.InRange(System.Diagnostics.Stopwatch.GetElapsedTime(started), TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(750));
     }
 
     [Fact]
-    public void Flush_BudgetUsedUpByExportersThatFinished_LeavesTheRest_WithoutPausing()
+    public async Task Flush_LittleTimeLeftInTheInvocation_IsAllEachExportMayTake()
     {
-        var telemetry = Telemetry(Plenty, eachTakes: TimeSpan.FromMilliseconds(120), ("traces", true), ("metrics", true));
+        var telemetry = Telemetry(Plenty, ("traces", true), ("metrics", true));
 
-        telemetry.Flush(TimeSpan.FromMilliseconds(100));
-        telemetry.Flush(TimeSpan.FromMilliseconds(100));
+        await telemetry.FlushAsync(TimeSpan.FromMilliseconds(300));
 
-        Assert.Equal(["traces", "traces"], _flushed.Select(f => f.Name));
+        Assert.All(_flushed, f => Assert.InRange(f.Timeout, 1, 300));
+        Assert.Equal(2, _flushed.Count);
     }
 
     [Fact]
-    public void Flush_LittleTimeLeftInTheInvocation_IsAllTheFlushMayTake()
-    {
-        var telemetry = Telemetry(Plenty, ("traces", true));
-
-        telemetry.Flush(TimeSpan.FromMilliseconds(300));
-
-        Assert.InRange(_flushed.Single().Timeout, 1, 300);
-    }
-
-    [Fact]
-    public void Flush_NoTimeLeftInOneInvocation_DoesNotStartOne_AndDoesNotHoldBackTheNext()
+    public async Task Flush_NoTimeLeftInOneInvocation_DoesNotStartOne_AndDoesNotHoldBackTheNext()
     {
         var telemetry = Telemetry(Plenty, ("traces", true));
 
-        telemetry.Flush(TimeSpan.FromMilliseconds(-50));
+        await telemetry.FlushAsync(TimeSpan.FromMilliseconds(-50));
         Assert.Empty(_flushed);
 
-        telemetry.Flush(Plenty);
+        await telemetry.FlushAsync(Plenty);
         Assert.Single(_flushed);
     }
 
     [Fact]
-    public void Flush_OneDoesNotFinishInTime_TheRestAreLeft_AndLaterRequestsDoNotWaitForItAgain()
+    public async Task Flush_OneDoesNotFinishInTime_LaterRequestsDoNotWaitForItAgain()
     {
         var telemetry = Telemetry(Plenty, ("traces", false), ("metrics", true));
 
-        telemetry.Flush(Plenty);
-        telemetry.Flush(Plenty);
-        telemetry.Flush(Plenty);
+        await telemetry.FlushAsync(Plenty);
+        await telemetry.FlushAsync(Plenty);
+        await telemetry.FlushAsync(Plenty);
 
-        Assert.Equal(["traces"], _flushed.Select(f => f.Name));
+        Assert.Equal(["metrics", "traces"], Flushed);
     }
 
     [Fact]
-    public void Flush_OnceThePauseIsOver_IsTriedAgain()
+    public async Task Flush_OnceThePauseIsOver_IsTriedAgain()
     {
         var telemetry = Telemetry(TimeSpan.Zero, ("traces", false));
 
-        telemetry.Flush(Plenty);
-        telemetry.Flush(Plenty);
+        await telemetry.FlushAsync(Plenty);
+        await telemetry.FlushAsync(Plenty);
 
         Assert.Equal(2, _flushed.Count);
     }

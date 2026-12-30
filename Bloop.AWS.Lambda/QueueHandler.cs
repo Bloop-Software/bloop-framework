@@ -22,37 +22,58 @@ public abstract class QueueHandler<TMessage> : LambdaHost
     {
         var failures = new List<SQSBatchResponse.BatchItemFailure>();
 
-        foreach (var record in queueEvent.Records ?? [])
+        try
         {
-            if (context.RemainingTime < TimeToStartAMessage)
+            foreach (var record in queueEvent.Records ?? [])
             {
-                failures.Add(new SQSBatchResponse.BatchItemFailure { ItemIdentifier = record.MessageId });
-                continue;
-            }
+                if (context.RemainingTime < TimeToStartAMessage)
+                {
+                    failures.Add(new SQSBatchResponse.BatchItemFailure { ItemIdentifier = record.MessageId });
+                    continue;
+                }
 
-            try
-            {
-                await ProcessAsync(context, () => QueueMessages.Read<TMessage>(record.Body), CancellationToken.None);
+                try
+                {
+                    await ProcessAsync(
+                        context,
+                        () => QueueMessages.Read<TMessage>(record.Body),
+                        flushTelemetry: false,
+                        CancellationToken.None);
+                }
+                catch (Exception)
+                {
+                    // Already logged with the invocation.
+                    failures.Add(new SQSBatchResponse.BatchItemFailure { ItemIdentifier = record.MessageId });
+                }
             }
-            catch (Exception)
-            {
-                // Already logged with the invocation.
-                failures.Add(new SQSBatchResponse.BatchItemFailure { ItemIdentifier = record.MessageId });
-            }
+        }
+        finally
+        {
+            // The process is only frozen once the batch is answered, so one flush covers it.
+            await FlushTelemetryAsync(context);
         }
 
         return new SQSBatchResponse { BatchItemFailures = failures };
     }
 
     public Task ProcessAsync(TMessage message, ILambdaContext context, CancellationToken cancellationToken) =>
-        ProcessAsync(context, () => message, cancellationToken);
+        ProcessAsync(context, () => message, flushTelemetry: true, cancellationToken);
 
     // A message that cannot be read fails inside the invocation, so it is logged like any
     // other failure.
-    private Task ProcessAsync(ILambdaContext context, Func<TMessage> read, CancellationToken cancellationToken) =>
-        InvokeAsync(context, cancellationToken, describeRequest: null, async (services, invocationCancelled) =>
-        {
-            await ProcessAsync(services, read(), invocationCancelled);
-            return true;
-        });
+    private Task ProcessAsync(
+        ILambdaContext context,
+        Func<TMessage> read,
+        bool flushTelemetry,
+        CancellationToken cancellationToken) =>
+        InvokeAsync(
+            context,
+            cancellationToken,
+            describeRequest: null,
+            async (services, invocationCancelled) =>
+            {
+                await ProcessAsync(services, read(), invocationCancelled);
+                return true;
+            },
+            flushTelemetry);
 }

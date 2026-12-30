@@ -47,10 +47,26 @@ public static class MigrationRunner
                 count++;
             }
 
+            // A table is created as the model is when the step runs, so a column, index
+            // or foreign key added to an entity later, without a step of its own, is in
+            // every new database and in none that was upgraded. Tests only build new
+            // ones. An upgraded one finds out here, before anything is kept.
+            var missing = await context.FindMissingAsync(initializer.Schema, cancellationToken);
+            if (missing.Count > 0)
+                throw new SchemaMismatchException(initializer.Schema, missing);
+
             await transaction.CommitAsync(cancellationToken);
             return count;
         });
     }
+}
+
+public sealed class SchemaMismatchException(string schema, IReadOnlyList<string> missing)
+    : Exception($"Schema '{schema}' lacks what its model declares after every migration ran: {string.Join("; ", missing)}")
+{
+    public string Schema { get; } = schema;
+
+    public IReadOnlyList<string> Missing { get; } = missing;
 }
 
 internal sealed class AppliedMigration

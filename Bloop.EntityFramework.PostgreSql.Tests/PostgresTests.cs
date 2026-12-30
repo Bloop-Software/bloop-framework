@@ -116,19 +116,24 @@ public class MigrationTests : PostgresTestBase
         Assert.True(stored.CreatedAt > DateTime.UtcNow.AddMinutes(-5));
     }
 
+    // An older database: the order table without three columns, its indexes, its primary
+    // key and its foreign key, and no table of order lines.
+    private async Task CreateAnOlderDatabaseAsync()
+    {
+        await using var setup = new NpgsqlConnection(Database.ConnectionString);
+        await setup.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "CREATE SCHEMA shop; CREATE TABLE shop.\"order\" (id uuid NOT NULL, owner_id uuid NOT NULL, " +
+            "reference varchar(10) NOT NULL, notes text, created_at timestamptz NOT NULL DEFAULT now(), legacy text, " +
+            "CONSTRAINT order_reference_key UNIQUE (reference)); " +
+            $"INSERT INTO shop.\"order\" (id, owner_id, reference) VALUES (gen_random_uuid(), '{Owner}', 'OLD')", setup);
+        await command.ExecuteNonQueryAsync();
+    }
+
     [Fact]
     public async Task EnsureOperations_ConvergeAnOlderDatabase_AndAreRepeatable()
     {
-        // An older database: the order table without two columns, an index and its primary key.
-        await using (var setup = new NpgsqlConnection(Database.ConnectionString))
-        {
-            await setup.OpenAsync();
-            await using var command = new NpgsqlCommand(
-                "CREATE SCHEMA shop; CREATE TABLE shop.\"order\" (id uuid NOT NULL, owner_id uuid NOT NULL, " +
-                "reference varchar(10) NOT NULL, notes text, created_at timestamptz NOT NULL DEFAULT now(), legacy text); " +
-                $"INSERT INTO shop.\"order\" (id, owner_id, reference) VALUES (gen_random_uuid(), '{Owner}', 'OLD')", setup);
-            await command.ExecuteNonQueryAsync();
-        }
+        await CreateAnOlderDatabaseAsync();
 
         var upgrade = new DatabaseMigration("002_upgrade", async db =>
         {
@@ -140,17 +145,22 @@ public class MigrationTests : PostgresTestBase
                 await db.EnsureColumnAsync<Order>(o => o.Attributes);
                 await db.AlterColumnAsync<Order>(o => o.Reference);
                 await db.EnsureIndexAsync<Order>("order_created_at_idx");
+                await db.EnsureIndexAsync<Order>("order_owner_notes_active_key");
                 await db.EnsureExtensionsAsync();
                 await db.EnsureIndexAsync<Order>("order_notes_search_idx");
+                await db.EnsureForeignKeyAsync<Order>("order_owner_id_fkey");
                 await db.DropColumnIfExistsAsync<Order>("legacy");
-                await db.EnsureTablesAsync([typeof(Order)]);
+                await db.EnsureTablesAsync([typeof(Order), typeof(OrderLine)]);
             }
         });
 
         await using var context = Context();
         Assert.Equal(1, await MigrateAsync(context, upgrade));
+        Assert.Empty(await context.FindMissingAsync("shop"));
 
         Assert.True(await context.ConstraintExistsAsync("shop", "order", "order_pkey"));
+        Assert.True(await context.ConstraintExistsAsync("shop", "order", "order_owner_id_fkey"));
+        Assert.True(await context.ConstraintExistsAsync("shop", "order_line", "order_line_order_reference_fkey"));
         Assert.True(await context.IndexExistsAsync("shop", "order_created_at_idx"));
         Assert.True(await context.IndexExistsAsync("shop", "order_notes_search_idx"));
         Assert.False(await context.ColumnExistsAsync("shop", "order", "legacy"));
@@ -163,6 +173,51 @@ public class MigrationTests : PostgresTestBase
         // The reference column was 10 characters wide before the migration.
         context.Orders.Add(new Order { Id = Guid.NewGuid(), OwnerId = Owner, Reference = new string('R', 40) });
         await context.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task RunAsync_UpgradedDatabaseLacksWhatTheModelDeclares_IsRefused_NamingIt_AndKeepsNothing()
+    {
+        await CreateAnOlderDatabaseAsync();
+
+        // What a forgotten step looks like: the model has moved on, the steps have not.
+        var partial = new DatabaseMigration("002_partial", async db =>
+        {
+            await db.EnsurePrimaryKeyAsync<Order>();
+            await db.EnsureColumnAsync<Order>(o => o.Quantity);
+            await db.EnsureIndexAsync<Order>("order_created_at_idx");
+        });
+
+        await using var context = Context();
+        var ex = await Assert.ThrowsAsync<SchemaMismatchException>(() => MigrateAsync(context, partial));
+
+        Assert.Equal(
+            [
+                "column shop.order.attributes",
+                "column shop.order.deleted_at",
+                "foreign key order_owner_id_fkey on shop.order",
+                "index order_notes_search_idx on shop.order",
+                "index order_owner_notes_active_key on shop.order",
+                "table shop.order_line",
+            ],
+            ex.Missing.Order());
+        Assert.Contains("column shop.order.deleted_at", ex.Message);
+
+        await using var check = Context();
+        Assert.False(await check.ColumnExistsAsync("shop", "order", "quantity"));
+        Assert.False(await check.TableExistsAsync("shop", "_schema_migrations"));
+    }
+
+    [Fact]
+    public async Task EnsureForeignKey_UnknownName_IsAnError()
+    {
+        await using var context = Context();
+        await MigrateAsync(context, CreateTables);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => context.EnsureForeignKeyAsync<Order>("nope"));
+
+        Assert.Contains("'nope' is not defined on entity type 'Order'", ex.Message);
+        await context.EnsureForeignKeyAsync<Order>("order_owner_id_fkey");
     }
 
     [Fact]
@@ -337,6 +392,58 @@ public class SharedConnectionTests : PostgresTestBase
         Assert.True(seenInside);
         await using var check = Context();
         Assert.Equal("from-second-context", (await check.OrderLines.SingleAsync()).Sku);
+    }
+
+    // Each unit counts the orders and, finding room, adds one: neither sees the other's.
+    [Fact]
+    public async Task UnitOfWork_Serializable_OfTwoThatEachDecidedWithoutSeeingTheOther_OneFails()
+    {
+        await using var provider = BuildProvider();
+        var bothHaveRead = new Barrier(2);
+
+        async Task<Exception?> AddIfThereIsRoomAsync(string reference)
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var shop = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+            var unit = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+
+            try
+            {
+                await unit.ExecuteSerializableAsync(async () =>
+                {
+                    var count = await shop.Orders.CountAsync();
+                    await Task.Run(() => bothHaveRead.SignalAndWait(TimeSpan.FromSeconds(30)));
+
+                    if (count == 0)
+                        shop.Orders.Add(NewOrder(reference));
+                });
+
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
+        }
+
+        var outcomes = await Task.WhenAll(AddIfThereIsRoomAsync("FIRST"), AddIfThereIsRoomAsync("SECOND"));
+
+        var failure = Assert.Single(outcomes, outcome => outcome != null);
+        Assert.True(failure!.IsSerializationFailure);
+
+        await using var check = Context();
+        Assert.Equal(1, await check.Orders.CountAsync());
+    }
+
+    [Fact]
+    public async Task UnitOfWork_Serializable_InsideAUnitAlreadyRunning_IsRefused()
+    {
+        await using var provider = BuildProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var unit = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            unit.ExecuteAsync(() => unit.ExecuteSerializableAsync(() => Task.CompletedTask)));
     }
 
     [Fact]
