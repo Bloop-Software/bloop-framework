@@ -13,6 +13,15 @@ public interface IDeviceDocument
     Task RemoveAsync();
 }
 
+// Where the app can be open more than once over the same document, as in the tabs of a
+// browser, each keeps a copy of its own and writes the whole of it back, so only one of
+// them at a time may change it: the first to ask, until it closes.
+public interface IDeviceDocumentHold
+{
+    // True when this one has the document, now or from an earlier asking.
+    Task<bool> TakeAsync();
+}
+
 // Kept in a store of its own, which holds nothing else.
 public sealed class StoredDeviceDocument(IOfflineStore store, string name = "document") : IDeviceDocument
 {

@@ -34,7 +34,7 @@ public sealed record FileBucketResult(Aws.S3.Bucket Bucket, bool IsScanned = fal
     public IReadOnlyList<FunctionPermission> DeletePermissions => [new("s3:DeleteObject", Objects)];
 
     // For a function that moves files to another storage class, which S3 does as a copy
-    // of the file onto itself.
+    // of the file onto itself, without its labels.
     public IReadOnlyList<FunctionPermission> MovePermissions =>
     [
         new("s3:GetObject", Objects),

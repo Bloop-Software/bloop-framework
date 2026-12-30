@@ -88,6 +88,7 @@ public class S3FileStoreTests
 
             Assert.True(await store.MoveToColdAsync("sites/a/one", cancellation));
             Assert.Equal(27, (await store.FindAsync("sites/a/one", cancellation))!.Size);
+            Assert.Empty((await store.TagsAsync("sites/a/one", cancellation))!);
             Assert.True(await store.MoveToColdAsync("sites/a/one", cancellation));
             Assert.False(await store.MoveToColdAsync("sites/a/missing", cancellation));
         }

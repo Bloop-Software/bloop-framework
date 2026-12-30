@@ -78,6 +78,36 @@ export function secretRemove(name) {
     return withDatabase(database => inStore(database, "readwrite", store => store.delete("value:" + name)));
 }
 
+// One tab at a time holds a name, from when it first asks until it closes. A tab that was
+// refused is asked about afresh each time, so it takes over once the holder has gone. A
+// browser that cannot tell its tabs apart is taken as having one.
+const holds = new Map();
+
+export function holdTake(name) {
+    if (!navigator.locks) {
+        return Promise.resolve(true);
+    }
+
+    let hold = holds.get(name);
+    if (!hold) {
+        hold = new Promise(resolve => {
+            navigator.locks.request(name, { ifAvailable: true }, lock => {
+                if (!lock) {
+                    holds.delete(name);
+                    resolve(false);
+                    return undefined;
+                }
+
+                resolve(true);
+                return new Promise(() => { });
+            }).catch(() => resolve(true));
+        });
+        holds.set(name, hold);
+    }
+
+    return hold;
+}
+
 // Copies of what the server answered, kept for viewing offline, encrypted as the secrets are.
 const offlinePrefix = "offline:";
 
