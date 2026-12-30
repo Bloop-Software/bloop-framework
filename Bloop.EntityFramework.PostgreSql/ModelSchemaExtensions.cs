@@ -157,6 +157,24 @@ public static class ModelSchemaExtensions
             await ExecuteAsync(context, [index], cancellationToken);
         }
 
+        // Adds a foreign key the model declares on a table that already exists, by its
+        // constraint name. EnsureTablesAsync only creates the keys of the tables it creates.
+        public async Task EnsureForeignKeyAsync<TEntity>(string constraintName, CancellationToken cancellationToken = default)
+            where TEntity : class
+        {
+            var (schema, table) = TableOf(FindEntityType(context, typeof(TEntity)));
+
+            var foreignKey = ForeignKeys(CreateOperations(context)).FirstOrDefault(f =>
+                    f.Name == constraintName && f.Table == table && (f.Schema ?? DefaultSchema) == schema)
+                ?? throw new InvalidOperationException(
+                    $"Foreign key '{constraintName}' is not defined on entity type '{typeof(TEntity).Name}'");
+
+            if (await context.ConstraintExistsAsync(schema, table, constraintName, cancellationToken))
+                return;
+
+            await ExecuteAsync(context, [foreignKey], cancellationToken);
+        }
+
         // Adds the model's primary key to a table that has none. A table already keyed on
         // the same columns is left alone whatever its key is called, as an older database
         // may carry PostgreSQL's default name; a key on other columns is an error.
@@ -217,6 +235,66 @@ public static class ModelSchemaExtensions
             await ExecuteAsync(context, [new DropTableOperation { Schema = schema, Name = table }], cancellationToken);
         }
 
+        // What the model declares in a schema that the database does not have: tables,
+        // columns, indexes and foreign keys, each by name. Empty when nothing is missing.
+        public async Task<IReadOnlyList<string>> FindMissingAsync(string schema, CancellationToken cancellationToken = default)
+        {
+            var operations = CreateOperations(context);
+            var tables = operations.OfType<CreateTableOperation>()
+                .Where(t => (t.Schema ?? DefaultSchema) == schema)
+                .ToList();
+            if (tables.Count == 0)
+                return [];
+
+            await using var catalog = await PgCatalog.ForAsync(context, cancellationToken);
+            var columns = (await catalog.Columns
+                    .Where(c => c.Schema == schema)
+                    .Select(c => new { c.Table, c.Name })
+                    .ToListAsync(cancellationToken))
+                .ToLookup(c => c.Table, c => c.Name);
+            var indexes = (await catalog.Indexes
+                    .Where(i => i.Schema == schema)
+                    .Select(i => i.Name)
+                    .ToListAsync(cancellationToken))
+                .ToHashSet();
+            var foreignKeys = (await catalog.Constraints
+                    .Where(c => c.Schema == schema && c.Type == CatalogConstraint.ForeignKey)
+                    .Select(c => new { c.Table, c.Name })
+                    .ToListAsync(cancellationToken))
+                .Select(c => (c.Table, c.Name))
+                .ToHashSet();
+
+            var missing = new List<string>();
+            var present = new HashSet<string>();
+
+            foreach (var table in tables)
+            {
+                // A table always has columns, so one without any is not there.
+                if (!columns.Contains(table.Name))
+                {
+                    missing.Add($"table {schema}.{table.Name}");
+                    continue;
+                }
+
+                present.Add(table.Name);
+                var existing = columns[table.Name].ToHashSet();
+                missing.AddRange(table.Columns
+                    .Where(c => !existing.Contains(c.Name))
+                    .Select(c => $"column {schema}.{table.Name}.{c.Name}"));
+            }
+
+            missing.AddRange(operations.OfType<CreateIndexOperation>()
+                .Where(i => (i.Schema ?? DefaultSchema) == schema && present.Contains(i.Table) && !indexes.Contains(i.Name))
+                .Select(i => $"index {i.Name} on {schema}.{i.Table}"));
+
+            missing.AddRange(ForeignKeys(operations)
+                .Where(f => (f.Schema ?? DefaultSchema) == schema && present.Contains(f.Table)
+                    && !foreignKeys.Contains((f.Table, f.Name)))
+                .Select(f => $"foreign key {f.Name} on {schema}.{f.Table}"));
+
+            return missing;
+        }
+
         public async Task<bool> TableExistsAsync(string schema, string table, CancellationToken cancellationToken = default)
         {
             await using var catalog = await PgCatalog.ForAsync(context, cancellationToken);
@@ -257,6 +335,12 @@ public static class ModelSchemaExtensions
     internal static IReadOnlyList<MigrationOperation> CreateOperations(DbContext context) =>
         context.GetService<IMigrationsModelDiffer>()
             .GetDifferences(null, context.GetService<IDesignTimeModel>().Model.GetRelationalModel());
+
+    // EF puts a table's keys inside its create operation, and states them apart only
+    // where tables refer to each other in a ring.
+    private static IEnumerable<AddForeignKeyOperation> ForeignKeys(IReadOnlyList<MigrationOperation> operations) =>
+        operations.OfType<CreateTableOperation>().SelectMany(t => t.ForeignKeys)
+            .Concat(operations.OfType<AddForeignKeyOperation>());
 
     internal static IReadOnlyList<string> GenerateSql(DbContext context, IReadOnlyList<MigrationOperation> operations) =>
         context.GetService<IMigrationsSqlGenerator>()

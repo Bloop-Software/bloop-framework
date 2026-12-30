@@ -108,6 +108,8 @@ internal sealed class CatalogConstraint
 {
     public const string PrimaryKey = "PRIMARY KEY";
 
+    public const string ForeignKey = "FOREIGN KEY";
+
     public string Schema { get; set; } = null!;
 
     public string Table { get; set; } = null!;
