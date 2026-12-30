@@ -47,6 +47,7 @@ public class ShopDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema("shop");
+        modelBuilder.HasPostgresExtension("pg_trgm");
 
         modelBuilder.Entity<OwnerReference>(entity =>
         {
@@ -74,6 +75,10 @@ public class ShopDbContext : DbContext
                 .HasFilter("deleted_at IS NULL")
                 .HasDatabaseName("order_owner_notes_active_key");
             entity.HasIndex(e => e.CreatedAt).HasDatabaseName("order_created_at_idx");
+            entity.HasIndex(e => e.Notes)
+                .HasMethod("gin")
+                .HasOperators("gin_trgm_ops")
+                .HasDatabaseName("order_notes_search_idx");
             entity.HasOne<OwnerReference>().WithMany()
                 .HasForeignKey(e => e.OwnerId)
                 .OnDelete(DeleteBehavior.Restrict)

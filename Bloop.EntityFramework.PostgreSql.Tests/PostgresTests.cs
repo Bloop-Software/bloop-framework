@@ -140,6 +140,8 @@ public class MigrationTests : PostgresTestBase
                 await db.EnsureColumnAsync<Order>(o => o.Attributes);
                 await db.AlterColumnAsync<Order>(o => o.Reference);
                 await db.EnsureIndexAsync<Order>("order_created_at_idx");
+                await db.EnsureExtensionsAsync();
+                await db.EnsureIndexAsync<Order>("order_notes_search_idx");
                 await db.DropColumnIfExistsAsync<Order>("legacy");
                 await db.EnsureTablesAsync([typeof(Order)]);
             }
@@ -150,6 +152,7 @@ public class MigrationTests : PostgresTestBase
 
         Assert.True(await context.ConstraintExistsAsync("shop", "order", "order_pkey"));
         Assert.True(await context.IndexExistsAsync("shop", "order_created_at_idx"));
+        Assert.True(await context.IndexExistsAsync("shop", "order_notes_search_idx"));
         Assert.False(await context.ColumnExistsAsync("shop", "order", "legacy"));
 
         var old = await context.Orders.SingleAsync();
@@ -160,6 +163,35 @@ public class MigrationTests : PostgresTestBase
         // The reference column was 10 characters wide before the migration.
         context.Orders.Add(new Order { Id = Guid.NewGuid(), OwnerId = Owner, Reference = new string('R', 40) });
         await context.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task EnsureExtensions_CreatesWhatTheModelDeclares_AndIsRepeatable()
+    {
+        await using var context = Context();
+        Assert.False(await context.ExtensionExistsAsync("pg_trgm"));
+
+        await context.EnsureExtensionsAsync();
+        await context.EnsureExtensionsAsync();
+
+        Assert.True(await context.ExtensionExistsAsync("pg_trgm"));
+    }
+
+    [Fact]
+    public async Task NewTables_GetTheExtensionTheirIndexesNeed_AndTheIndexServesASearch()
+    {
+        await using var context = Context();
+        await MigrateAsync(context, CreateTables);
+
+        Assert.True(await context.ExtensionExistsAsync("pg_trgm"));
+        Assert.True(await context.IndexExistsAsync("shop", "order_notes_search_idx"));
+
+        context.Orders.Add(new Order { Id = Guid.NewGuid(), OwnerId = Owner, Reference = "A", Notes = "Quarterly Review notes" });
+        context.Orders.Add(new Order { Id = Guid.NewGuid(), OwnerId = Owner, Reference = "B", Notes = "something else" });
+        await context.SaveChangesAsync();
+
+        var found = await context.Orders.Where(o => EF.Functions.ILike(o.Notes!, "%terly rev%")).Select(o => o.Reference).ToListAsync();
+        Assert.Equal(["A"], found);
     }
 
     [Fact]
