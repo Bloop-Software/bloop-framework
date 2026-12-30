@@ -26,8 +26,8 @@ public sealed class LambdaTelemetry(IServiceProvider services)
     private long _pausedUntil;
 
     // How long flushing is left alone after one that did not finish in time. The caller
-    // waits for every flush, so an endpoint that has stopped answering would otherwise
-    // add the whole budget to every request.
+    // waits for the flush, so an endpoint that has stopped answering would otherwise add
+    // the whole budget to every request.
     internal TimeSpan PauseAfterTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     // The providers only begin collecting once they have been resolved.
@@ -46,32 +46,26 @@ public sealed class LambdaTelemetry(IServiceProvider services)
     internal void Start(params Func<int, bool>?[] flushes) => _flushes = [.. flushes.OfType<Func<int, bool>>()];
 
     // Lambda freezes the process as soon as a response is returned, so anything still
-    // buffered at that point would be lost. The budget is for all of it together, and
-    // never more than the invocation has left.
-    public void Flush(TimeSpan available)
+    // buffered at that point would be lost. Each export blocks its thread until it is
+    // done, so they are started together: the wait is the slowest of them, not their sum.
+    // The budget is never more than the invocation has left.
+    public async Task FlushAsync(TimeSpan available)
     {
         if (_flushes.Count == 0 || Stopwatch.GetTimestamp() < Volatile.Read(ref _pausedUntil))
             return;
 
-        var budget = available < FlushBudget ? available : FlushBudget;
-        var started = Stopwatch.GetTimestamp();
+        var budget = (int)(available < FlushBudget ? available : FlushBudget).TotalMilliseconds;
 
-        foreach (var flush in _flushes)
-        {
-            var left = (int)(budget - Stopwatch.GetElapsedTime(started)).TotalMilliseconds;
+        // Out of time is the invocation's doing, and says nothing about the endpoint.
+        if (budget <= 0)
+            return;
 
-            // Out of time is the invocation's doing, and says nothing about the endpoint.
-            if (left <= 0)
-                return;
+        var finished = await Task.WhenAll(_flushes.Select(flush => Task.Run(() => flush(budget))));
 
-            if (!flush(left))
-            {
-                Volatile.Write(
-                    ref _pausedUntil,
-                    Stopwatch.GetTimestamp() + (long)(PauseAfterTimeout.TotalSeconds * Stopwatch.Frequency));
-                return;
-            }
-        }
+        if (finished.Contains(false))
+            Volatile.Write(
+                ref _pausedUntil,
+                Stopwatch.GetTimestamp() + (long)(PauseAfterTimeout.TotalSeconds * Stopwatch.Frequency));
     }
 }
 

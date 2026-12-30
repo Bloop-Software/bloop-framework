@@ -52,7 +52,48 @@ public class QueueTests
         }
     }
 
+    private sealed class FlushCountingHandler : QueueHandler<Job>
+    {
+        private int _flushes;
+
+        public FlushCountingHandler() =>
+            RootServices.GetRequiredService<LambdaTelemetry>().Start(_ =>
+            {
+                Interlocked.Increment(ref _flushes);
+                return true;
+            });
+
+        public int Flushes => _flushes;
+
+        protected override Task ProcessAsync(IServiceProvider services, Job message, CancellationToken cancellationToken) =>
+            message.Name.StartsWith("fail", StringComparison.Ordinal)
+                ? throw new InvalidOperationException($"{message.Name} failed")
+                : Task.CompletedTask;
+    }
+
     private static SQSEvent.SQSMessage Record(string id, string body) => new() { MessageId = id, Body = body };
+
+    [Fact]
+    public async Task ABatch_FlushesItsTelemetryOnce_HoweverManyMessagesItHolds()
+    {
+        var handler = new FlushCountingHandler();
+
+        await handler.Handle(new SQSEvent
+        {
+            Records =
+            [
+                Record("1", QueueMessages.Write(new Job("first"))),
+                Record("2", QueueMessages.Write(new Job("fail-second"))),
+                Record("3", QueueMessages.Write(new Job("third"))),
+            ],
+        }, new TestLambdaContext());
+
+        Assert.Equal(1, handler.Flushes);
+
+        await handler.ProcessAsync(new Job("alone"), new TestLambdaContext(), CancellationToken.None);
+
+        Assert.Equal(2, handler.Flushes);
+    }
 
     [Fact]
     public async Task ABatch_IsProcessedMessageByMessage_AndOnlyTheFailuresGoBack()
