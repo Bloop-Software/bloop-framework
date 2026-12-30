@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using System.Data;
 
 namespace Bloop.EntityFramework;
 
@@ -13,6 +14,14 @@ public interface IUnitOfWork
     Task<T> ExecuteAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken = default);
 
     Task ExecuteAsync(Func<Task> work, CancellationToken cancellationToken = default);
+
+    // For work that decides from rows it reads and does not write, such as a check over
+    // a whole tree before one row of it changes. The database runs the unit as if no
+    // other ran beside it: of two that would each have decided otherwise had it seen the
+    // other's change, one fails, and that failure answers true to IsSerializationFailure.
+    // What the work decides from has to be read inside the unit, through a context that
+    // belongs to it. It must begin the unit, since one already running has its level set.
+    Task ExecuteSerializableAsync(Func<Task> work, CancellationToken cancellationToken = default);
 
     // Runs the action once the running unit has committed, and not at all if it fails,
     // for what must only happen once the work is certain, such as telling another system.
@@ -65,7 +74,25 @@ public sealed class UnitOfWork : IUnitOfWork
             return true;
         }, cancellationToken);
 
-    public async Task<T> ExecuteAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken = default)
+    public Task<T> ExecuteAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken = default) =>
+        ExecuteAsync(work, isolationLevel: null, cancellationToken);
+
+    public Task ExecuteSerializableAsync(Func<Task> work, CancellationToken cancellationToken = default)
+    {
+        if (_isActive)
+            throw new InvalidOperationException("Serializable work must begin its unit of work, and one is already running");
+
+        return ExecuteAsync(
+            async () =>
+            {
+                await work();
+                return true;
+            },
+            IsolationLevel.Serializable,
+            cancellationToken);
+    }
+
+    private async Task<T> ExecuteAsync<T>(Func<Task<T>> work, IsolationLevel? isolationLevel, CancellationToken cancellationToken)
     {
         if (_isActive)
             return await work();
@@ -74,7 +101,7 @@ public sealed class UnitOfWork : IUnitOfWork
         T committed;
         try
         {
-            committed = await RunInTransactionAsync(work, cancellationToken);
+            committed = await RunInTransactionAsync(work, isolationLevel, cancellationToken);
         }
         catch
         {
@@ -94,7 +121,8 @@ public sealed class UnitOfWork : IUnitOfWork
         return committed;
     }
 
-    private async Task<T> RunInTransactionAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken)
+    private async Task<T> RunInTransactionAsync<T>(
+        Func<Task<T>> work, IsolationLevel? isolationLevel, CancellationToken cancellationToken)
     {
         var database = _contexts[0].Database;
 
@@ -110,7 +138,9 @@ public sealed class UnitOfWork : IUnitOfWork
                 "A unit of work cannot be retried on failure; turn off retrying for the contexts it uses");
         }
 
-        await using var transaction = await database.BeginTransactionAsync(cancellationToken);
+        await using var transaction = isolationLevel is { } level
+            ? await database.BeginTransactionAsync(level, cancellationToken)
+            : await database.BeginTransactionAsync(cancellationToken);
         try
         {
             foreach (var context in _contexts.Skip(1))

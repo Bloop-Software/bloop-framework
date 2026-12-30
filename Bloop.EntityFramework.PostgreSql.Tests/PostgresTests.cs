@@ -394,6 +394,58 @@ public class SharedConnectionTests : PostgresTestBase
         Assert.Equal("from-second-context", (await check.OrderLines.SingleAsync()).Sku);
     }
 
+    // Each unit counts the orders and, finding room, adds one: neither sees the other's.
+    [Fact]
+    public async Task UnitOfWork_Serializable_OfTwoThatEachDecidedWithoutSeeingTheOther_OneFails()
+    {
+        await using var provider = BuildProvider();
+        var bothHaveRead = new Barrier(2);
+
+        async Task<Exception?> AddIfThereIsRoomAsync(string reference)
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var shop = scope.ServiceProvider.GetRequiredService<ShopDbContext>();
+            var unit = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+
+            try
+            {
+                await unit.ExecuteSerializableAsync(async () =>
+                {
+                    var count = await shop.Orders.CountAsync();
+                    await Task.Run(() => bothHaveRead.SignalAndWait(TimeSpan.FromSeconds(30)));
+
+                    if (count == 0)
+                        shop.Orders.Add(NewOrder(reference));
+                });
+
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
+        }
+
+        var outcomes = await Task.WhenAll(AddIfThereIsRoomAsync("FIRST"), AddIfThereIsRoomAsync("SECOND"));
+
+        var failure = Assert.Single(outcomes, outcome => outcome != null);
+        Assert.True(failure!.IsSerializationFailure);
+
+        await using var check = Context();
+        Assert.Equal(1, await check.Orders.CountAsync());
+    }
+
+    [Fact]
+    public async Task UnitOfWork_Serializable_InsideAUnitAlreadyRunning_IsRefused()
+    {
+        await using var provider = BuildProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var unit = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            unit.ExecuteAsync(() => unit.ExecuteSerializableAsync(() => Task.CompletedTask)));
+    }
+
     [Fact]
     public async Task UnitOfWork_Failure_RollsBackEveryContext()
     {
