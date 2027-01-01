@@ -265,3 +265,138 @@ export function addressShow(path, replace) {
 export function addressListen(moved) {
     globalThis.addEventListener("popstate", () => moved(globalThis.location.pathname));
 }
+
+// Web Push. The worker that shows what is pushed is beside this script and its scope is
+// this folder, which is how its registration is told from any other the site has.
+const pushWorker = new URL("./push-worker.js", import.meta.url);
+const pushScope = new URL("./", pushWorker).href;
+const pushOpenMessage = "bloop-push-open";
+
+function pushSupported() {
+    return "serviceWorker" in navigator && "PushManager" in globalThis && "Notification" in globalThis;
+}
+
+// "unsupported", or what the person has told the browser: "default" while they have not
+// been asked, then "granted" or "denied".
+export function pushPermission() {
+    return pushSupported() ? Notification.permission : "unsupported";
+}
+
+async function pushRegistered() {
+    const registration = await navigator.serviceWorker.getRegistration(pushWorker);
+    return registration && registration.scope === pushScope ? registration : null;
+}
+
+// A push service takes a subscription only from a worker that has started.
+function pushActive(registration) {
+    if (registration.active) {
+        return Promise.resolve(registration);
+    }
+
+    const worker = registration.installing || registration.waiting;
+    return new Promise((resolve, reject) => {
+        if (!worker) {
+            reject(new Error("The push worker did not start"));
+            return;
+        }
+        worker.addEventListener("statechange", () => {
+            if (worker.state === "activated") {
+                resolve(registration);
+            } else if (worker.state === "redundant") {
+                reject(new Error("The push worker did not start"));
+            }
+        });
+    });
+}
+
+function pushKeyBytes(key) {
+    return Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), character => character.charCodeAt(0));
+}
+
+// A subscription belongs to the server key it was made with, and nothing signed with
+// another key reaches it. A browser that does not say which key it used is taken at its word.
+function pushMadeWith(subscription, key) {
+    const used = subscription.options && subscription.options.applicationServerKey;
+    if (!used) {
+        return true;
+    }
+
+    const made = new Uint8Array(used);
+    const wanted = pushKeyBytes(key);
+    return made.length === wanted.length && made.every((value, index) => value === wanted[index]);
+}
+
+function pushDescribe(subscription) {
+    const { endpoint, keys } = subscription.toJSON();
+    return endpoint && keys && keys.p256dh && keys.auth
+        ? JSON.stringify({ endpoint, p256dh: keys.p256dh, auth: keys.auth })
+        : null;
+}
+
+async function pushSubscription(registration, key) {
+    const existing = await registration.pushManager.getSubscription();
+    if (existing && pushMadeWith(existing, key)) {
+        return existing;
+    }
+    if (existing) {
+        await existing.unsubscribe();
+    }
+    return await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKeyBytes(key) });
+}
+
+// The subscription this browser already has, as JSON, or null. It never asks the person
+// anything: without their leave, or before pushSubscribe has been called, there is none.
+// One made with an earlier server key is replaced.
+export async function pushCurrent(key) {
+    if (pushPermission() !== "granted") {
+        return null;
+    }
+
+    const registration = await pushRegistered();
+    if (!registration) {
+        return null;
+    }
+
+    registration.update().catch(() => { });
+    const existing = await registration.pushManager.getSubscription();
+    return existing ? pushDescribe(await pushSubscription(await pushActive(registration), key)) : null;
+}
+
+// Asks the person whether the site may notify them, which browsers only let a page do
+// straight from a click, and subscribes if they agree. Null when they do not.
+export async function pushSubscribe(key) {
+    if (!pushSupported() || await Notification.requestPermission() !== "granted") {
+        return null;
+    }
+
+    const registration = await pushActive(await navigator.serviceWorker.register(pushWorker));
+    return pushDescribe(await pushSubscription(registration, key));
+}
+
+// The browser keeps the person's leave, so pushSubscribe afterwards does not ask again.
+export async function pushUnsubscribe() {
+    if (!pushSupported()) {
+        return;
+    }
+
+    const registration = await pushRegistered();
+    const existing = registration && await registration.pushManager.getSubscription();
+    if (existing) {
+        await existing.unsubscribe();
+    }
+}
+
+// Calls back with the address a notification names when the person clicks it while the
+// app is open, which the worker passes on rather than loading the page again.
+export function pushListen(opened) {
+    if (!("serviceWorker" in navigator)) {
+        return;
+    }
+
+    navigator.serviceWorker.addEventListener("message", event => {
+        const from = event.source && event.source.scriptURL;
+        if (from === pushWorker.href && event.data && event.data.type === pushOpenMessage && typeof event.data.link === "string") {
+            opened(event.data.link);
+        }
+    });
+}
