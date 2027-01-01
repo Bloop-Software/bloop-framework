@@ -159,6 +159,11 @@
 .rt-text :is(sub, sup) { font-size: .75em; line-height: 0; }
 .rt-rule { padding: 8px 0; user-select: none; -webkit-user-select: none; }
 .rt-rule hr { border: 0; border-top: 1px solid var(--rt-line); }
+
+.rt-image { margin: 0 0 10px; user-select: none; -webkit-user-select: none; }
+.rt-image img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+.rt-image-note { display: flex; align-items: center; justify-content: center; min-height: 72px; padding: 12px 16px; border: 1px dashed var(--rt-line); border-radius: 8px; background: var(--rt-tint); color: var(--rt-soft); font-size: 14px; text-align: center; white-space: normal; }
+.rt-image[data-state="harmful"] .rt-image-note { color: var(--rt-danger); }
 .rt-editing .rt-blank { position: relative; }
 .rt-editing .rt-blank::before { content: attr(data-placeholder); position: absolute; color: var(--rt-soft); opacity: .7; pointer-events: none; }
 

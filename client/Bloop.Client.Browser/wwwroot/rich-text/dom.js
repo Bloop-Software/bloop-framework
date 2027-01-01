@@ -8,6 +8,12 @@ const TAG_MARKS = {
     STRIKE: "strike", CODE: "code", TT: "code", KBD: "code", SUB: "subscript", SUP: "superscript",
 };
 
+// What is said in place of an image that cannot be shown, by the state of its file.
+const IMAGE_NOTES = {
+    loading: "imageLoading", checking: "imageChecking", harmful: "imageHarmful", unchecked: "imageUnchecked",
+    missing: "imageMissing", offline: "imageOffline",
+};
+
 function element(tag, attributes = {}, ...children) {
     const made = document.createElement(tag);
     for (const [name, value] of Object.entries(attributes)) {
@@ -20,19 +26,28 @@ function element(tag, attributes = {}, ...children) {
 }
 
 // Draws a document into an element and remembers which element each text block went to.
+// An image is drawn from what is known of its file (images: its id to { state, url }), and
+// as a note in words until it can be shown. The pictures drawn stay with the drawing from
+// one time to the next, so that an image is fetched once and not at every change.
 export class Drawing {
     constructor(root, words) {
         this.root = root;
         this.words = words;
         this.blocks = new Map();
         this.elements = new Map();
+        this.images = new Map();
+        this.pictures = new Map();
+        this.onPictureFailed = () => {};
     }
 
     draw(doc, editable) {
         this.editable = editable;
         this.blocks.clear();
         this.elements.clear();
+        this.spare = this.pictures;
+        this.pictures = new Map();
         this.root.replaceChildren(...doc.content.map(node => this.#node(node)));
+        this.spare = null;
     }
 
     #node(node) {
@@ -46,6 +61,8 @@ export class Drawing {
                 return this.#textBlock(node, element("pre", { "data-language": node.attrs?.language }));
             case "horizontalRule":
                 return element("div", { class: "rt-rule", contenteditable: "false" }, element("hr"));
+            case "image":
+                return this.#image(node);
             case "blockquote":
                 return element("blockquote", {}, ...children());
             case "bulletList":
@@ -67,6 +84,67 @@ export class Drawing {
                 return this.#cell(node, children());
             default:
                 return element("div", {}, ...(node.content ? children() : []));
+        }
+    }
+
+    #image(node) {
+        const frame = element("div", {
+            class: "rt-image", contenteditable: "false", "data-image": String(node.attrs?.id ?? "").toLowerCase(), "data-alt": node.attrs?.alt,
+        });
+        this.#fill(frame);
+        return frame;
+    }
+
+    #stateOf(id) {
+        const known = this.images.get(id);
+        if (known?.state === "ready") {
+            return known.url ? "ready" : "missing";
+        }
+        return IMAGE_NOTES[known?.state] ? known.state : "loading";
+    }
+
+    #fill(frame) {
+        const id = frame.dataset.image;
+        const state = this.#stateOf(id);
+        frame.dataset.state = state;
+        if (state === "ready") {
+            frame.replaceChildren(this.#picture(id, this.images.get(id).url, frame.dataset.alt ?? ""));
+            return;
+        }
+        const words = this.words[IMAGE_NOTES[state]] ?? "";
+        const note = element("span", { class: "rt-image-note", role: "img", "aria-label": [frame.dataset.alt, words].filter(Boolean).join(": ") }, words);
+        frame.replaceChildren(note);
+    }
+
+    // While the document is drawn again, a picture it already showed is used again.
+    #picture(id, url, alt) {
+        const spare = this.spare?.get(id) ?? [];
+        const at = spare.findIndex(made => made.dataset.from === url);
+        const made = at >= 0 ? spare.splice(at, 1)[0] : this.#fetched(id, url, alt);
+        this.pictures.set(id, [...(this.pictures.get(id) ?? []), made]);
+        return made;
+    }
+
+    #fetched(id, url, alt) {
+        const made = element("img", { alt, draggable: "false", decoding: "async", referrerpolicy: "no-referrer", "data-from": url });
+        made.addEventListener("error", () => {
+            this.pictures.set(id, (this.pictures.get(id) ?? []).filter(other => other !== made));
+            if (made.isConnected && this.images.get(id)?.url === url) {
+                this.onPictureFailed(id);
+            }
+        });
+        made.src = url;
+        return made;
+    }
+
+    // Draws the images again where what is known of them has changed.
+    showImages() {
+        for (const frame of this.root.querySelectorAll("[data-image]")) {
+            const state = this.#stateOf(frame.dataset.image);
+            const shown = frame.querySelector("img")?.dataset.from;
+            if (frame.dataset.state !== state || state === "ready" && shown !== this.images.get(frame.dataset.image).url) {
+                this.#fill(frame);
+            }
         }
     }
 
@@ -329,10 +407,16 @@ const isBlockElement = node => BLOCK_ELEMENTS.has(node.nodeName);
 
 // What was copied from a page, a document or this editor, as blocks of a document. Only
 // what a document can hold comes through. A passage's comments stay with the passage they
-// were made on.
-export function readPasted(html) {
+// were made on, and an image comes through only where it is one of this document's own
+// (isOwnImage), since a file's id is all that a document holds of it.
+export function readPasted(html, isOwnImage = () => false) {
     const page = new DOMParser().parseFromString(html, "text/html");
     page.querySelectorAll("[data-thread]").forEach(node => node.removeAttribute("data-thread"));
+    page.querySelectorAll("[data-image]").forEach(node => {
+        if (!isOwnImage(node.dataset.image.toLowerCase())) {
+            node.remove();
+        }
+    });
     return model.write(model.read({ type: "doc", content: readBlocks(page.body, []) })).content ?? [];
 }
 
@@ -397,6 +481,10 @@ function readBlock(node, marks) {
     if (heading) {
         return readBlocks(node, marks.filter(m => m.type !== "bold")).map(block =>
             block.type === "paragraph" ? model.heading(Number(heading[1]), block.content) : block);
+    }
+    if (node.dataset.image !== undefined) {
+        const image = model.image(node.dataset.image, node.dataset.alt);
+        return image ? [image] : [];
     }
     switch (node.nodeName) {
         case "HR":

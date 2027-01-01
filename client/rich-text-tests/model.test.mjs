@@ -24,6 +24,7 @@ const short = node => {
         case "heading": return `h${node.attrs.level}(${node.content.map(short).join("|")})`;
         case "codeBlock": return `code(${node.content.map(short).join("|")})`;
         case "horizontalRule": return "hr";
+        case "image": return `img(${node.attrs.id.slice(-2)}${node.attrs.alt ? ":" + node.attrs.alt : ""})`;
         case "taskItem": return `${node.attrs.checked ? "[x]" : "[ ]"}(${node.content.map(short).join(" ")})`;
         case "listItem": return `li(${node.content.map(short).join(" ")})`;
         default: return `${{ bulletList: "ul", orderedList: "ol", taskList: "tl", blockquote: "quote", table: "table", tableRow: "tr", tableHeader: "th", tableCell: "td" }[node.type]}(${node.content.map(short).join(" ")})`;
@@ -319,4 +320,75 @@ test("whatever is done, every text block stays where the selection can find it",
             check(d);
         }
     }
+});
+
+const FILE = "0190a1b2-0000-7000-8000-0000000000a1";
+const OTHER = "0190a1b2-0000-7000-8000-0000000000b2";
+const img = (id = FILE, alt = null) => ({ type: "image", attrs: { id, alt } });
+
+test("an image is kept as the id of its file, and read and written unchanged", () => {
+    const body = { type: "doc", content: [p("a"), img(FILE, "A chart"), ul(li("b", img(OTHER))), quote(img())] };
+    assert.deepEqual(m.write(m.read(body)), body);
+    assert.deepEqual(m.imagesIn(m.read(body)), [FILE, OTHER]);
+});
+
+test("an image is made only from the id of a file, with a short description", () => {
+    assert.deepEqual(m.image(FILE.toUpperCase(), " Sales\nby month "), { type: "image", attrs: { id: FILE, alt: "Sales by month" } });
+    assert.equal(m.image(FILE, "x".repeat(300)).attrs.alt.length, 200);
+    assert.equal(m.image(FILE, "").attrs.alt, null);
+    for (const id of ["https://example.com/a.png", "javascript:alert(1)", "", null, 7, `${FILE}"onerror="x`]) {
+        assert.equal(m.image(id), null);
+    }
+});
+
+test("an image goes in on a line of its own, and the text goes on after it", () => {
+    let d = doc(p("one two"));
+    let s = m.insertImage(d, at(d, 0, 4), FILE, "A chart");
+    is(d, "p(one ) img(a1:A chart) p(two)");
+    caretIs(d, s, 1, 0);
+
+    d = doc(p("end"));
+    s = m.insertImage(d, at(d, 0, 3), FILE);
+    is(d, "p(end) img(a1) p()");
+    caretIs(d, s, 1, 0);
+
+    d = doc(p());
+    m.insertImage(d, at(d, 0), FILE);
+    is(d, "img(a1) p()");
+
+    d = doc(p("one"), p("two"));
+    m.insertImage(d, sel(blocks(d)[0], 1, blocks(d)[1], 1), FILE);
+    is(d, "p(o) img(a1) p(wo)");
+
+    d = doc(ul(li("item")));
+    m.insertImage(d, at(d, 0, 4), FILE);
+    is(d, "ul(li(p(item) img(a1) p()))");
+
+    d = doc({ type: "codeBlock", attrs: { language: null }, content: [t("var x;")] });
+    s = m.insertImage(d, at(d, 0, 3), FILE);
+    is(d, "code(var x;) img(a1) p()");
+    caretIs(d, s, 1, 0);
+
+    d = doc(p("a"));
+    assert.equal(m.insertImage(d, at(d, 0), "not-a-file"), null);
+    is(d, "p(a)");
+});
+
+test("an image is removed by deleting into it or across it", () => {
+    let d = doc(p("a"), img(), p("b"));
+    m.joinBackward(d, at(d, 1, 0));
+    is(d, "p(a) p(b)");
+
+    d = doc(p("a"), img(), p("b"));
+    const s = m.joinForward(d, at(d, 0, 1));
+    is(d, "p(a) p(b)");
+    caretIs(d, s, 0, 1);
+
+    d = doc(p("one"), img(), img(OTHER), p("two"));
+    m.removeRange(d, sel(blocks(d)[0], 1, blocks(d)[1], 1));
+    is(d, "p(owo)");
+
+    d = doc(img(), p());
+    m.joinBackward(d, at(d, 0, 0));
+    is(d, "p()");
 });

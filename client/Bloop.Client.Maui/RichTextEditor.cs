@@ -8,7 +8,31 @@ namespace Bloop.Client.Maui;
 public sealed record RichText(string Title, JsonElement Body);
 
 public sealed record RichTextPage(
-    RichText Text, string? Meta = null, bool IsEditable = false, bool CanComment = false, IReadOnlyCollection<Guid>? OpenThreads = null);
+    RichText Text, string? Meta = null, bool IsEditable = false, bool CanComment = false, IReadOnlyCollection<Guid>? OpenThreads = null,
+    RichTextImageSources ImageSources = RichTextImageSources.None);
+
+// Where the person can choose an image to add from. With none, the toolbar has no image button.
+[Flags]
+public enum RichTextImageSources
+{
+    None = 0,
+    Files = 1,
+    Photos = 2,
+}
+
+public enum RichTextImageState
+{
+    Ready,
+    Checking,
+    Harmful,
+    Unchecked,
+    Missing,
+    Offline,
+}
+
+// An image the text names by the id of its file: where it is to be had for now, which is
+// there for one that is ready, or why it is not shown.
+public sealed record RichTextImage(Guid Id, RichTextImageState State, string? Url = null);
 
 // What runs the editor: a web view, or an element of the page in a browser app. Messages
 // are JSON, listed at the top of rich-text/editor.js.
@@ -29,6 +53,9 @@ public interface IRichTextSurface
 public sealed class RichTextEditor : ContentView
 {
     private static readonly TimeSpan AnswerWithin = TimeSpan.FromSeconds(3);
+
+    private static readonly IReadOnlyList<KeyValuePair<RichTextImageSources, string>> ImageSources =
+        [new(RichTextImageSources.Photos, "photos"), new(RichTextImageSources.Files, "files")];
 
     private readonly IRichTextSurface _surface = CreateSurface();
     private readonly Dictionary<string, TaskCompletionSource<RichText?>> _reads = [];
@@ -60,6 +87,14 @@ public sealed class RichTextEditor : ContentView
     public event EventHandler<Guid>? ThreadPressed;
 
     public event EventHandler? SaveRequested;
+
+    // The person asked to add an image from the one place named. InsertImage puts one in
+    // at the caret.
+    public event EventHandler<RichTextImageSources>? ImageRequested;
+
+    // The text names these images and the editor has yet to be told of them. ShowImages
+    // answers, and may be called again as what is known of an image changes.
+    public event EventHandler<IReadOnlyList<Guid>>? ImagesRequested;
 
     public void Show(RichTextPage page, bool keepsPlace = false)
     {
@@ -110,6 +145,21 @@ public sealed class RichTextEditor : ContentView
 
     public void Reveal(Guid threadId) => SendThread("reveal", threadId);
 
+    public void ShowImages(IEnumerable<RichTextImage> images) =>
+        Send(new JsonObject
+        {
+            ["type"] = "images",
+            ["value"] = new JsonArray([.. images.Select(image => (JsonNode)new JsonObject
+            {
+                ["id"] = image.Id.ToString(),
+                ["state"] = image.State.ToString().ToLowerInvariant(),
+                ["url"] = image.Url,
+            })]),
+        });
+
+    public void InsertImage(Guid id, string? description) =>
+        Send(new JsonObject { ["type"] = "insertImage", ["id"] = id.ToString(), ["alt"] = description });
+
     private void SendThread(string type, Guid threadId) => Send(new JsonObject { ["type"] = type, ["threadId"] = threadId.ToString() });
 
     private void Send(JsonObject message)
@@ -131,6 +181,8 @@ public sealed class RichTextEditor : ContentView
             ["meta"] = page.Meta,
             ["editable"] = page.IsEditable,
             ["canComment"] = page.CanComment,
+            ["imageSources"] = new JsonArray([.. ImageSources.Where(source => page.ImageSources.HasFlag(source.Key))
+                .Select(source => (JsonNode?)JsonValue.Create(source.Value))]),
             ["theme"] = Theme,
             ["surface"] = Surface,
             ["openThreads"] = page.OpenThreads is { } open ? Ids(open) : null,
@@ -181,6 +233,18 @@ public sealed class RichTextEditor : ContentView
                 break;
             case "save":
                 SaveRequested?.Invoke(this, EventArgs.Empty);
+                break;
+            case "image" when root.TryGetProperty("from", out var from) && from.ValueKind == JsonValueKind.String
+                && ImageSources.FirstOrDefault(source => source.Value == from.GetString()) is { Key: not RichTextImageSources.None } asked
+                && _page?.ImageSources.HasFlag(asked.Key) == true:
+                ImageRequested?.Invoke(this, asked.Key);
+                break;
+            case "images" when root.TryGetProperty("ids", out var ids) && ids.ValueKind == JsonValueKind.Array:
+                List<Guid> wanted = [.. ids.EnumerateArray()
+                    .Select(id => id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var found) ? found : Guid.Empty)
+                    .Where(id => id != Guid.Empty)];
+                if (wanted.Count > 0)
+                    ImagesRequested?.Invoke(this, wanted);
                 break;
         }
     }
