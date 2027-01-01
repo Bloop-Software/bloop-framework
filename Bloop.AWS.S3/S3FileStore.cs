@@ -119,7 +119,10 @@ public sealed class S3FileStore(IAmazonS3 s3, string bucket, TimeProvider? timeP
     // Glacier Instant Retrieval: the same addresses fetch the file at once, and S3 charges
     // for each gigabyte fetched. The file is copied onto itself in the new class, which a
     // bucket that keeps no versions takes as a move. One already there is left alone, as
-    // copying it again would start its minimum storage time afresh.
+    // copying it again would start its minimum storage time afresh. The copy does not take
+    // the file's labels with it: it is a file newly stored, and whatever scans the bucket
+    // labels it again. Carrying them over would need the right to write labels, which
+    // nothing that only moves files should have.
     public async Task<bool> MoveToColdAsync(string key, CancellationToken cancellationToken = default)
     {
         try
@@ -137,6 +140,7 @@ public sealed class S3FileStore(IAmazonS3 s3, string bucket, TimeProvider? timeP
                     DestinationKey = key,
                     StorageClass = S3StorageClass.GlacierInstantRetrieval,
                     MetadataDirective = S3MetadataDirective.COPY,
+                    TaggingDirective = TaggingDirective.REPLACE,
                 },
                 cancellationToken);
             return true;
