@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -155,6 +156,34 @@ public abstract class ApiClientBase(HttpClient httpClient, ApiEndpoint endpoint,
         await offline.SaveAsync(key, response, responseType, epoch);
         return response;
     }
+
+    // Sends a change that was kept as text from when it could not be sent, as it was, and
+    // gives the answer as text. Whether the server was reached says whether the device is
+    // offline, as it does for a read.
+    protected async Task<string> SendKeptAsync(
+        HttpMethod method, string path, string? json, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            using var response = await SendCoreAsync(
+                () => new HttpRequestMessage(method, endpoint.Resolve(path))
+                {
+                    Content = json == null ? null : new StringContent(json, Encoding.UTF8, "application/json"),
+                },
+                cancellationToken);
+
+            offline?.SetOffline(false);
+            return await response.Content.ReadAsStringAsync(cancellationToken);
+        }
+        catch (HttpRequestException)
+        {
+            offline?.SetOffline(true);
+            throw;
+        }
+    }
+
+    // For a change that could not be sent and is kept to be sent later.
+    protected void NoteUnreachable() => offline?.SetOffline(true);
 
     protected Task<TResponse> SendAsync<TRequest, TResponse>(
         HttpMethod method,

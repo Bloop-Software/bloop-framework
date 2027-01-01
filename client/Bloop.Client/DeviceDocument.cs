@@ -29,8 +29,8 @@ public sealed class StoredDeviceDocument(IOfflineStore store, string name = "doc
 
     // In a folder of its own, which must not be one the system clears to make room, and
     // under a key of its own, so that clearing the offline copies leaves it readable.
-    public static StoredDeviceDocument In(string folder, ISecureStore keys) =>
-        new(new FileOfflineStore(folder, keys, keyName: KeyName));
+    public static StoredDeviceDocument In(string folder, ISecureStore keys, string keyName = KeyName) =>
+        new(new FileOfflineStore(folder, keys, keyName: keyName));
 
     public Task<string?> ReadAsync() => store.ReadAsync(name);
 
