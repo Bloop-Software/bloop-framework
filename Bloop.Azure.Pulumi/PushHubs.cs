@@ -8,14 +8,20 @@ namespace Bloop.Azure.Deploy;
 // hub runs, and lets whoever deploys be given rights over that group alone. The
 // namespace name is part of a public address, so it has to be unique across Azure.
 // Protect guards the namespace and hub against deletion: a new hub has none of the
-// devices or platform credentials the old one held.
+// devices or platform credentials the old one held. Browser is the key pair the hub is
+// known by to browsers' push services; without it the hub pushes to no browser.
 public sealed record PushHubArgs(
     string ResourceGroupName,
     Input<string> NamespaceName,
     string HubName,
     string Tier = "Free",
     bool Protect = true,
-    string Name = "push");
+    string Name = "push",
+    PushHubBrowserArgs? Browser = null);
+
+// The keys are in the form VapidKeys gives. Subject is where a push service can reach
+// whoever runs the hub about what it sends: a mailto: or https: address.
+public sealed record PushHubBrowserArgs(string Subject, Input<string> PublicKey, Input<string> PrivateKey);
 
 // ConnectionString is a secret that lets its holder register devices and push to them,
 // but not change the hub.
@@ -51,16 +57,30 @@ public static class PushHubs
             Sku = new Hubs.Inputs.SkuArgs { Name = args.Tier },
         }, options);
 
-        // Each platform's credentials come from its own developer account and are put on
-        // the hub by hand, so none are given here. Keep these inputs as they are: an
-        // update sends the hub to Azure again without the credentials, which may clear them.
-        var hub = new Hubs.NotificationHub($"{args.Name}-hub", new Hubs.NotificationHubArgs
+        // The credentials of Apple, Google and Windows come from their own developer
+        // accounts and are put on the hub by hand, so none are given here. Keep these
+        // inputs as they are: an update sends the hub to Azure again without those
+        // credentials, which may clear them. Giving an existing hub its browser key, or
+        // another one, is such an update.
+        var hubArgs = new Hubs.NotificationHubArgs
         {
             ResourceGroupName = args.ResourceGroupName,
             NamespaceName = space.Name,
             NotificationHubName = args.HubName,
             Location = location,
-        }, options);
+        };
+
+        if (args.Browser is { } browser)
+        {
+            hubArgs.BrowserCredential = new Hubs.Inputs.BrowserCredentialArgs
+            {
+                Subject = browser.Subject,
+                VapidPublicKey = browser.PublicKey,
+                VapidPrivateKey = Output.CreateSecret(browser.PrivateKey.ToOutput()),
+            };
+        }
+
+        var hub = new Hubs.NotificationHub($"{args.Name}-hub", hubArgs, options);
 
         var rule = new Hubs.NotificationHubAuthorizationRule($"{args.Name}-rule", new Hubs.NotificationHubAuthorizationRuleArgs
         {

@@ -78,4 +78,22 @@ internal static partial class BrowserInterop
 
     [JSImport("addressListen", Module)]
     public static partial void AddressListen([JSMarshalAs<JSType.Function<JSType.String>>] Action<string> moved);
+
+    [JSImport("pushPermission", Module)]
+    public static partial string PushPermission();
+
+    [JSImport("pushCurrent", Module)]
+    public static partial Task<string?> PushCurrentAsync(string key);
+
+    [JSImport("pushSubscribe", Module)]
+    public static partial Task<string?> PushSubscribeAsync(string key);
+
+    [JSImport("pushUnsubscribe", Module)]
+    public static partial Task PushUnsubscribeAsync();
+
+    [JSImport("pushListen", Module)]
+    public static partial void PushListen([JSMarshalAs<JSType.Function<JSType.String>>] Action<string> opened);
+
+    [JSImport("pushWatch", Module)]
+    public static partial void PushWatch([JSMarshalAs<JSType.Function>] Action replaced);
 }
