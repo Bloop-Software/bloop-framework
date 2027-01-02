@@ -47,15 +47,15 @@ public class DatabaseRoleSqlTests
     }
 
     [Fact]
-    public void WithheldTables_AreTakenBackAfterTheGrant()
+    public void ReadOnlyTables_LoseTheirChangesAfterTheGrant()
     {
         var sql = DatabaseRoleExtensions.GenerateSql(
-            [new GrantDataAccessOperation { Role = "app", Schema = "shop", Withheld = ["_schema_migrations"] }])
+            [new GrantDataAccessOperation { Role = "app", Schema = "shop", ReadOnly = ["_schema_migrations"] }])
             .Select(s => s.Trim())
             .ToList();
 
         Assert.Equal(4, sql.Count);
-        Assert.Equal("REVOKE ALL ON TABLE shop._schema_migrations FROM app;", sql[^1]);
+        Assert.Equal("REVOKE INSERT, UPDATE, DELETE ON TABLE shop._schema_migrations FROM app;", sql[^1]);
     }
 
     // The example of RFC 7677, section 3, which gives the salt and both keys.
@@ -161,13 +161,15 @@ public class DatabaseRoleTests : PostgresTestBase
     });
 
     [Theory]
-    [InlineData("SELECT count(*) FROM shop._schema_migrations")]
     [InlineData("DELETE FROM shop._schema_migrations")]
-    public Task Role_CannotReachTheRecordOfSchemaSteps(string statement) => WithRoleAsync(async context =>
+    [InlineData("UPDATE shop._schema_migrations SET applied_at = now()")]
+    public Task Role_ReadsTheRecordOfSchemaSteps_AndCannotChangeIt(string statement) => WithRoleAsync(async context =>
     {
         await context.GrantDataAccessAsync(_role, ["shop"], TestContext.Current.CancellationToken);
 
         await using var app = ContextAs(Password);
+        Assert.Equal(0, await MigrateAsync(app, CreateTables));
+
         var refused = await Assert.ThrowsAsync<PostgresException>(async () =>
         {
             await using var connection = new NpgsqlConnection(app.Database.GetConnectionString());

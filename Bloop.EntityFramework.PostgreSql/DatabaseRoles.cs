@@ -31,8 +31,8 @@ public static class DatabaseRoleExtensions
                 cancellationToken);
         }
 
-        // Rows in every table the schemas hold now, except the record of which schema
-        // steps have run: whoever could change that could make every step run again.
+        // Rows in every table the schemas hold now. The record of which schema steps have
+        // run can only be read: whoever could change it could make every step run again.
         // Tables made later are not covered until this runs again, so it belongs after
         // each migration.
         public async Task GrantDataAccessAsync(
@@ -47,7 +47,7 @@ public static class DatabaseRoleExtensions
                 {
                     Role = role,
                     Schema = schema,
-                    Withheld = await context.TableExistsAsync(schema, MigrationRunner.HistoryTable, cancellationToken)
+                    ReadOnly = await context.TableExistsAsync(schema, MigrationRunner.HistoryTable, cancellationToken)
                         ? [MigrationRunner.HistoryTable]
                         : [],
                 });
@@ -96,7 +96,7 @@ internal sealed class GrantDataAccessOperation : MigrationOperation
 
     public required string Schema { get; init; }
 
-    public IReadOnlyList<string> Withheld { get; init; } = [];
+    public IReadOnlyList<string> ReadOnly { get; init; } = [];
 }
 
 internal sealed class DropLoginRoleOperation : MigrationOperation
@@ -142,10 +142,10 @@ internal sealed class RoleSqlGenerator(MigrationsSqlGeneratorDependencies depend
                     .Append($"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO {role}")
                     .AppendLine(sql.StatementTerminator)
                     .EndCommand();
-                foreach (var table in grant.Withheld)
+                foreach (var table in grant.ReadOnly)
                 {
                     builder
-                        .Append($"REVOKE ALL ON TABLE {sql.DelimitIdentifier(table, grant.Schema)} FROM {role}")
+                        .Append($"REVOKE INSERT, UPDATE, DELETE ON TABLE {sql.DelimitIdentifier(table, grant.Schema)} FROM {role}")
                         .AppendLine(sql.StatementTerminator)
                         .EndCommand();
                 }
