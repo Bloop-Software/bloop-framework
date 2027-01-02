@@ -11,12 +11,16 @@ const TEXT_BLOCKS = new Set(["paragraph", "heading", "codeBlock"]);
 const LISTS = new Set(["bulletList", "orderedList", "taskList"]);
 const ITEMS = new Set(["listItem", "taskItem"]);
 const CELLS = new Set(["tableCell", "tableHeader"]);
+const VOIDS = new Set(["horizontalRule", "image"]);
 const DEEPEST_LIST = 8;
 
 export const isTextBlock = node => TEXT_BLOCKS.has(node.type);
 export const isList = node => LISTS.has(node.type);
 export const isItem = node => ITEMS.has(node.type);
 export const isCell = node => CELLS.has(node.type);
+
+// A block that holds no text: a rule, or an image.
+export const isVoid = node => VOIDS.has(node.type);
 
 export const paragraph = (content = []) => ({ type: "paragraph", content: [...content] });
 export const heading = (level, content = []) => ({ type: "heading", attrs: { level }, content: [...content] });
@@ -43,7 +47,7 @@ export function read(body) {
 }
 
 function fill(node) {
-    if (node.type === "text" || node.type === "hardBreak" || node.type === "horizontalRule") {
+    if (node.type === "text" || node.type === "hardBreak" || isVoid(node)) {
         return;
     }
     node.content ??= [];
@@ -56,12 +60,12 @@ export function write(doc) {
     return content?.length ? { ...rest, content: content.map(write) } : rest;
 }
 
-// Every text block and rule in the order they are read, and what each node sits in.
+// Every text block, rule and image in the order they are read, and what each node sits in.
 export function survey(doc) {
     const leaves = [];
     const parents = new Map();
     const visit = node => {
-        if (isTextBlock(node) || node.type === "horizontalRule") {
+        if (isTextBlock(node) || isVoid(node)) {
             leaves.push(node);
             return;
         }
@@ -749,7 +753,7 @@ export function joinBackward(doc, sel) {
         }
         return setBlock(doc, caret(block), "paragraph");
     }
-    if (before.type === "horizontalRule") {
+    if (isVoid(before)) {
         remove(doc, before);
         return caret(block);
     }
@@ -768,7 +772,7 @@ export function joinForward(doc, sel) {
     if (!next || cell(next) !== cell(block)) {
         return null;
     }
-    if (next.type === "horizontalRule") {
+    if (isVoid(next)) {
         remove(doc, next);
         return caret(block, offset);
     }
@@ -783,7 +787,7 @@ function merge(doc, into, from) {
     return caret(into, at);
 }
 
-// Rules, tables and what is pasted
+// Rules, images, tables and what is pasted
 
 // Puts blocks in at a place: in the middle of a line they part it, and text at either end
 // of them runs on from the text it lands against.
@@ -872,6 +876,38 @@ export function insertRule(doc, sel) {
     const rule = { type: "horizontalRule" };
     insertBlocks(doc, sel, [rule]);
     return caret(blocksAfter(doc, rule));
+}
+
+const IMAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DESCRIPTION_LENGTH = 200;
+
+// An image as a document keeps it: the id of its file, and what it shows in words. Null
+// for anything that is not the id of a file.
+export function image(id, alt = null) {
+    if (typeof id !== "string" || !IMAGE_ID.test(id)) {
+        return null;
+    }
+    const described = typeof alt === "string" ? alt.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim().slice(0, DESCRIPTION_LENGTH) : "";
+    return { type: "image", attrs: { id: id.toLowerCase(), alt: described || null } };
+}
+
+// The files a document's images show, each once.
+export const imagesIn = doc => [...new Set(survey(doc).leaves.filter(leaf => leaf.type === "image").map(leaf => leaf.attrs.id))];
+
+// An image stands on a line of its own. In a block of code it goes after the block.
+export function insertImage(doc, sel, id, alt = null) {
+    const made = image(id, alt);
+    if (!made) {
+        return null;
+    }
+    const { block, offset } = removeRange(doc, sel).head;
+    if (block.type === "codeBlock") {
+        const parent = survey(doc).parents.get(block);
+        parent.content.splice(parent.content.indexOf(block) + 1, 0, made);
+    } else {
+        insertBlocks(doc, caret(block, offset), [made]);
+    }
+    return caret(blocksAfter(doc, made));
 }
 
 export function insertTable(doc, sel, rows = 3, columns = 3) {

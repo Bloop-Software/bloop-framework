@@ -2,11 +2,18 @@
 // on a phone or the browser app around it, talks to it in messages: attach answers with the
 // function that takes them, and calls post with its own.
 //
-// To it:   load { body, title, meta, editable, theme, surface, canComment, openThreads, words },
+// To it:   load { body, title, meta, editable, theme, surface, canComment, imageSources, openThreads, words },
 //          editable { value }, meta { value }, theme { value }, openThreads { value },
-//          read { id }, mark { threadId }, unmark { threadId }, reveal { threadId }, focus, showCaret, flush
+//          read { id }, mark { threadId }, unmark { threadId }, reveal { threadId }, focus, showCaret, flush,
+//          images { value: [{ id, state, url }] }, insertImage { id, alt }
 // From it: ready, changed { title, body }, read { id, title, body, typed }, link { href },
-//          comment { quote }, thread { threadId }, save
+//          comment { quote }, thread { threadId }, save, image { from }, images { ids }
+//
+// A document names an image by the id of its file. The app is asked where the images are
+// to be had (images { ids }) and answers with each one's state: ready with an address that
+// works for a while, checking, harmful, unchecked, missing or offline. The app says where
+// an image can be chosen from (imageSources: "files", "photos" or both). Asked to add one
+// from there (image), it has the person choose it, sends it off and answers with insertImage.
 import * as model from "./model.js";
 import { Drawing, readDrawn, readPasted } from "./dom.js";
 
@@ -20,6 +27,9 @@ const WORDS = {
     columnAfter: "Column after", removeRow: "Delete row", removeColumn: "Delete column", header: "Header row", removeTable: "Delete table",
     rule: "Divider", undo: "Undo", redo: "Redo", comment: "Comment", more: "More", style: "Style", formatting: "Formatting",
     title: "Title", placeholder: "Write something", document: "Document", taskDone: "Done",
+    image: "Image", imageFromPhotos: "Photo library", imageFromFiles: "Choose a file", imageLoading: "Loading image", imageChecking: "Checking this image", imageHarmful: "This image was blocked",
+    imageUnchecked: "This image could not be checked", imageMissing: "This image is not available",
+    imageOffline: "Images show when you are online",
     grey: "Grey", brown: "Brown", orange: "Orange", yellow: "Yellow", green: "Green", blue: "Blue", purple: "Purple", pink: "Pink", red: "Red",
 };
 
@@ -28,6 +38,8 @@ const CHANGED_AFTER = 250;
 const TYPING_PAUSE = 800;
 const HISTORY_LENGTH = 200;
 const HISTORY_CHARACTERS = 20_000_000;
+const IMAGE_RETRIES = 2;
+const IMAGE_SOURCES = ["photos", "files"];
 const isApple = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // Drawn in strokes on a 24-unit square.
@@ -37,7 +49,7 @@ const ICONS = {
     tasks: "m3 6 1.500 1.500L7.500 4.500M3 17l1.500 1.500 3-3M12 6h9M12 17h9", indent: "M3 5h18M11 12h10M3 19h18M3 9l4 3-4 3",
     outdent: "M3 5h18M11 12h10M3 19h18M7 9l-4 3 4 3", link: "M10 13a5 5 0 0 0 7.500.500l3-3a5 5 0 0 0-7-7l-1.700 1.700M14 11a5 5 0 0 0-7.500-.500l-3 3a5 5 0 0 0 7 7l1.700-1.700",
     table: "M4 4h16v16H4zM4 10h16M4 15h16M12 4v16", rule: "M3 12h18", comment: "M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
-    down: "m7 10 5 5 5-5", clear: "M5 5h13M11 5l-3 14M15 15l5 5M20 15l-5 5", inlineCode: "m8 7-5 5 5 5M16 7l5 5-5 5",
+    image: "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15 9h.01", down: "m7 10 5 5 5-5", clear: "M5 5h13M11 5l-3 14M15 15l5 5M20 15l-5 5", inlineCode: "m8 7-5 5 5 5M16 7l5 5-5 5",
 };
 
 function icon(name) {
@@ -86,6 +98,10 @@ class Editor {
         host.replaceChildren(this.root);
 
         this.drawing = new Drawing(this.text, this.words);
+        this.drawing.onPictureFailed = id => this.#pictureFailed(id);
+        this.images = this.drawing.images;
+        this.asked = new Set();
+        this.failed = new Map();
         this.#listen();
 
         // It may be filled before it has a size, and a phone can be turned.
@@ -120,6 +136,10 @@ class Editor {
                 return document.activeElement === this.text ? this.#showCaret() : undefined;
             case "flush":
                 return this.#flush();
+            case "images":
+                return this.#showImages(message.value ?? []);
+            case "insertImage":
+                return void this.#apply((doc, sel) => model.insertImage(doc, sel, message.id, message.alt));
         }
     }
 
@@ -135,6 +155,8 @@ class Editor {
         this.sel = model.caret(model.survey(this.doc).blocks[0] ?? this.#addLine());
         this.openThreads = message.openThreads ? new Set(message.openThreads) : null;
         this.canComment = message.canComment === true;
+        this.imageSources = IMAGE_SOURCES.filter(source => message.imageSources?.includes?.(source));
+        this.#forgetImages();
         this.title.value = message.title ?? "";
         this.title.placeholder = this.words.title;
         this.title.setAttribute("aria-label", this.words.title);
@@ -180,6 +202,54 @@ class Editor {
         this.drawing.draw(this.doc, this.editable);
         this.text.classList.toggle("rt-blank", model.survey(this.doc).leaves.length === 1 && this.doc.content[0].type === "paragraph" && !this.doc.content[0].content.length);
         this.#showThreads();
+        this.#askForImages();
+    }
+
+    // Images
+
+    // Each image is asked for once. One that then fails to arrive is asked for again, since
+    // its address works only for a while, but not for ever.
+    #askForImages() {
+        const ids = model.imagesIn(this.doc).filter(id => !this.asked.has(id));
+        if (ids.length) {
+            ids.forEach(id => this.asked.add(id));
+            this.post({ type: "images", ids });
+        }
+    }
+
+    // A picture that is showing keeps the address it came from: a newer address for the
+    // same file would only fetch it again.
+    #showImages(known) {
+        for (const { id, state, url } of known) {
+            const key = typeof id === "string" ? id.toLowerCase() : null;
+            if (key && !(state === "ready" && this.images.get(key)?.state === "ready")) {
+                this.images.set(key, { state, url: state === "ready" && /^https?:\/\//i.test(url ?? "") ? url : null });
+            }
+        }
+        this.drawing.showImages();
+    }
+
+    #pictureFailed(id) {
+        const tries = (this.failed.get(id) ?? 0) + 1;
+        this.failed.set(id, tries);
+        this.images.set(id, { state: tries > IMAGE_RETRIES ? "missing" : "loading" });
+        this.drawing.showImages();
+        if (tries <= IMAGE_RETRIES) {
+            this.post({ type: "images", ids: [id] });
+        }
+    }
+
+    // What is loaded anew is asked about anew, but a picture that is showing stays.
+    #forgetImages() {
+        this.asked.clear();
+        this.failed.clear();
+        for (const [id, known] of this.images) {
+            if (known.state === "ready") {
+                this.asked.add(id);
+            } else {
+                this.images.delete(id);
+            }
+        }
     }
 
     #showThreads() {
@@ -622,6 +692,9 @@ class Editor {
         const holder = document.createElement("div");
         holder.append(document.getSelection().getRangeAt(0).cloneContents());
         holder.querySelectorAll("button").forEach(button => button.remove());
+
+        // An image is copied as the id of its file, not as an address that works for a while.
+        holder.querySelectorAll("[data-image]").forEach(frame => frame.replaceChildren());
         e.clipboardData.setData("text/html", holder.innerHTML);
         e.clipboardData.setData("text/plain", document.getSelection().toString());
         return this.editable;
@@ -643,7 +716,9 @@ class Editor {
             return;
         }
 
-        const blocks = html && this.sel.head.block.type !== "codeBlock" ? readPasted(html) : [];
+        const own = new Set(model.imagesIn(this.doc));
+        const isOwnImage = id => own.has(id) || this.asked.has(id) && this.images.get(id)?.state !== "missing";
+        const blocks = html && this.sel.head.block.type !== "codeBlock" ? readPasted(html, isOwnImage) : [];
         this.#run((doc, sel) => {
             if (blocks.length) {
                 return model.insertBlocks(doc, sel, model.read({ type: "doc", content: blocks }).content);
@@ -747,6 +822,20 @@ class Editor {
         });
     }
 
+    // Where there is more than one place to choose an image from, the person says which.
+    #askForImage(button) {
+        const ask = from => {
+            this.#closeMenu();
+            this.post({ type: "image", from });
+        };
+        if (this.imageSources.length === 1) {
+            ask(this.imageSources[0]);
+            return;
+        }
+        const labels = { photos: this.words.imageFromPhotos, files: this.words.imageFromFiles };
+        this.#openMenu(button, this.imageSources.map(source => this.#item(labels[source], () => ask(source))));
+    }
+
     // Comments on a passage
 
     #askToComment() {
@@ -831,6 +920,7 @@ class Editor {
             button(words.link, icon("link"), made => this.#openLink(made), { isOn: s => s.marks.has("link"), isLink: true }),
             button(words.table, icon("table"), made => this.#tableMenu(made), { isOn: s => s.inTable }),
             button(words.rule, icon("rule"), () => this.#apply(model.insertRule)),
+            ...(this.imageSources.length ? [button(words.image, icon("image"), made => this.#askForImage(made))] : []),
             ...(this.canComment ? [button(words.comment, icon("comment"), () => this.#askToComment(), { isOff: s => s.collapsed })] : []),
             apart(),
             button(words.undo, icon("undo"), () => this.#undo(), { isOff: () => this.history.length < 2 }),

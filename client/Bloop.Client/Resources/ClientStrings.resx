@@ -209,6 +209,33 @@
   <data name="RichText_taskDone" xml:space="preserve">
     <value>Done</value>
   </data>
+  <data name="RichText_image" xml:space="preserve">
+    <value>Image</value>
+  </data>
+  <data name="RichText_imageFromPhotos" xml:space="preserve">
+    <value>Photo library</value>
+  </data>
+  <data name="RichText_imageFromFiles" xml:space="preserve">
+    <value>Choose a file</value>
+  </data>
+  <data name="RichText_imageLoading" xml:space="preserve">
+    <value>Loading image</value>
+  </data>
+  <data name="RichText_imageChecking" xml:space="preserve">
+    <value>Checking this image</value>
+  </data>
+  <data name="RichText_imageHarmful" xml:space="preserve">
+    <value>This image was blocked</value>
+  </data>
+  <data name="RichText_imageUnchecked" xml:space="preserve">
+    <value>This image could not be checked</value>
+  </data>
+  <data name="RichText_imageMissing" xml:space="preserve">
+    <value>This image is not available</value>
+  </data>
+  <data name="RichText_imageOffline" xml:space="preserve">
+    <value>Images show when you are online</value>
+  </data>
   <data name="RichText_grey" xml:space="preserve">
     <value>Grey</value>
   </data>

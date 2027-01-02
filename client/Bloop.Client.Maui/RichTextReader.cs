@@ -1,9 +1,11 @@
+using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Bloop.Client.Maui;
 
 // Shows rich text with MAUI's own labels, for a platform with no web view to run the editor
-// in. It is for reading only.
+// in. It is for reading only. Images are asked for and shown as the editor does.
 public sealed class RichTextReader : IRichTextSurface
 {
     private const double Indent = 22;
@@ -11,6 +13,7 @@ public sealed class RichTextReader : IRichTextSurface
     private readonly Label _title = new() { FontSize = 26, FontAttributes = FontAttributes.Bold };
     private readonly Label _meta = new() { FontSize = 13, Opacity = 0.65 };
     private readonly VerticalStackLayout _text = new() { Spacing = 8, Margin = new Thickness(0, 12, 0, 0) };
+    private readonly Dictionary<string, List<ContentView>> _images = [];
 
     public RichTextReader()
     {
@@ -38,7 +41,22 @@ public sealed class RichTextReader : IRichTextSurface
                 _title.Text = root.GetProperty("title").GetString();
                 _meta.Text = root.GetProperty("meta").GetString();
                 _text.Children.Clear();
+                _images.Clear();
                 Add(_text, root.GetProperty("body"), 0);
+                if (_images.Count > 0)
+                {
+                    MessageReceived?.Invoke(new JsonObject
+                    {
+                        ["type"] = "images",
+                        ["ids"] = new JsonArray([.. _images.Keys.Select(id => (JsonNode?)JsonValue.Create(id))]),
+                    }.ToJsonString());
+                }
+
+                break;
+            case "images":
+                foreach (var image in root.GetProperty("value").EnumerateArray())
+                    ShowImage(image);
+
                 break;
             case "meta":
                 _meta.Text = root.GetProperty("value").GetString();
@@ -50,7 +68,37 @@ public sealed class RichTextReader : IRichTextSurface
         }
     }
 
-    private static void Add(VerticalStackLayout place, JsonElement parent, double left, Func<int, string>? mark = null)
+    private void ShowImage(JsonElement image)
+    {
+        if (!_images.TryGetValue(image.GetProperty("id").GetString()?.ToLowerInvariant() ?? "", out var frames))
+            return;
+
+        var state = image.GetProperty("state").GetString() ?? "";
+        var address = state == "ready" && image.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String
+            && Uri.TryCreate(url.GetString(), UriKind.Absolute, out var found) && found.Scheme is "https" or "http"
+                ? found
+                : null;
+
+        foreach (var frame in frames)
+        {
+            frame.Content = address != null
+                ? new Image { Source = ImageSource.FromUri(address), Aspect = Aspect.AspectFit, HorizontalOptions = LayoutOptions.Start }
+                : ImageNote(state == "ready" ? "missing" : state);
+        }
+    }
+
+    private static Label ImageNote(string state)
+    {
+        var name = "RichText_image" + (state.Length > 0 ? char.ToUpperInvariant(state[0]) + state[1..] : "");
+        return new Label
+        {
+            Text = ClientStrings.ResourceManager.GetString(name, CultureInfo.CurrentUICulture) ?? ClientStrings.RichText_imageMissing,
+            FontSize = 14,
+            Opacity = 0.65,
+        };
+    }
+
+    private void Add(VerticalStackLayout place, JsonElement parent, double left, Func<int, string>? mark = null)
     {
         var number = 0;
         foreach (var node in Children(parent))
@@ -76,6 +124,15 @@ public sealed class RichTextReader : IRichTextSurface
                 case "horizontalRule":
                     place.Children.Add(new BoxView { HeightRequest = 1, Opacity = 0.2, Color = Colors.Gray, Margin = new Thickness(left, 6, 0, 6) });
                     break;
+                case "image" when Attribute(node, "id") is { ValueKind: JsonValueKind.String } file:
+                    var frame = new ContentView { Content = ImageNote("loading"), Margin = new Thickness(left, 0, 0, 0) };
+                    var id = file.GetString()!.ToLowerInvariant();
+                    if (!_images.TryGetValue(id, out var frames))
+                        _images[id] = frames = [];
+
+                    frames.Add(frame);
+                    place.Children.Add(frame);
+                    break;
                 case "table":
                     place.Children.Add(Table(node, left));
                     break;
@@ -88,7 +145,7 @@ public sealed class RichTextReader : IRichTextSurface
         }
     }
 
-    private static void AddItems(VerticalStackLayout place, JsonElement list, double left, Func<int, string> mark)
+    private void AddItems(VerticalStackLayout place, JsonElement list, double left, Func<int, string> mark)
     {
         var index = 0;
         foreach (var item in Children(list))
@@ -145,7 +202,7 @@ public sealed class RichTextReader : IRichTextSurface
         return span;
     }
 
-    private static Grid Table(JsonElement node, double left)
+    private Grid Table(JsonElement node, double left)
     {
         var grid = new Grid { ColumnSpacing = 14, RowSpacing = 6, Margin = new Thickness(left, 0, 0, 0) };
         var row = 0;
