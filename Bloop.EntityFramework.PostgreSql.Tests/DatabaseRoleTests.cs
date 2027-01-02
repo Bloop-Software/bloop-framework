@@ -46,6 +46,18 @@ public class DatabaseRoleSqlTests
         ], sql);
     }
 
+    [Fact]
+    public void WithheldTables_AreTakenBackAfterTheGrant()
+    {
+        var sql = DatabaseRoleExtensions.GenerateSql(
+            [new GrantDataAccessOperation { Role = "app", Schema = "shop", Withheld = ["_schema_migrations"] }])
+            .Select(s => s.Trim())
+            .ToList();
+
+        Assert.Equal(4, sql.Count);
+        Assert.Equal("REVOKE ALL ON TABLE shop._schema_migrations FROM app;", sql[^1]);
+    }
+
     // The example of RFC 7677, section 3, which gives the salt and both keys.
     [Fact]
     public void Verifier_MatchesThePublishedExample()
@@ -146,6 +158,25 @@ public class DatabaseRoleTests : PostgresTestBase
         });
 
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, dropped.SqlState);
+    });
+
+    [Theory]
+    [InlineData("SELECT count(*) FROM shop._schema_migrations")]
+    [InlineData("DELETE FROM shop._schema_migrations")]
+    public Task Role_CannotReachTheRecordOfSchemaSteps(string statement) => WithRoleAsync(async context =>
+    {
+        await context.GrantDataAccessAsync(_role, ["shop"], TestContext.Current.CancellationToken);
+
+        await using var app = ContextAs(Password);
+        var refused = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using var connection = new NpgsqlConnection(app.Database.GetConnectionString());
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            await using var command = new NpgsqlCommand(statement, connection);
+            await command.ExecuteScalarAsync(TestContext.Current.CancellationToken);
+        });
+
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, refused.SqlState);
     });
 
     [Fact]

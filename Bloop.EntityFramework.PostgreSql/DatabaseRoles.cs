@@ -31,20 +31,30 @@ public static class DatabaseRoleExtensions
                 cancellationToken);
         }
 
-        // Rows in every table the schemas hold now. Tables made later are not covered
-        // until this runs again, so it belongs after each migration.
+        // Rows in every table the schemas hold now, except the record of which schema
+        // steps have run: whoever could change that could make every step run again.
+        // Tables made later are not covered until this runs again, so it belongs after
+        // each migration.
         public async Task GrantDataAccessAsync(
             string role, IEnumerable<string> schemas, CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(role);
 
+            var grants = new List<MigrationOperation>();
+            foreach (var schema in schemas.Distinct(StringComparer.Ordinal))
+            {
+                grants.Add(new GrantDataAccessOperation
+                {
+                    Role = role,
+                    Schema = schema,
+                    Withheld = await context.TableExistsAsync(schema, MigrationRunner.HistoryTable, cancellationToken)
+                        ? [MigrationRunner.HistoryTable]
+                        : [],
+                });
+            }
+
             await using var admin = await RoleAdmin.ForAsync(context, cancellationToken);
-            await ModelSchemaExtensions.ExecuteAsync(
-                admin,
-                schemas.Distinct(StringComparer.Ordinal)
-                    .Select(schema => new GrantDataAccessOperation { Role = role, Schema = schema })
-                    .ToList(),
-                cancellationToken);
+            await ModelSchemaExtensions.ExecuteAsync(admin, grants, cancellationToken);
         }
 
         // Takes back everything the role was granted in this database, then removes it.
@@ -85,6 +95,8 @@ internal sealed class GrantDataAccessOperation : MigrationOperation
     public required string Role { get; init; }
 
     public required string Schema { get; init; }
+
+    public IReadOnlyList<string> Withheld { get; init; } = [];
 }
 
 internal sealed class DropLoginRoleOperation : MigrationOperation
@@ -130,6 +142,14 @@ internal sealed class RoleSqlGenerator(MigrationsSqlGeneratorDependencies depend
                     .Append($"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO {role}")
                     .AppendLine(sql.StatementTerminator)
                     .EndCommand();
+                foreach (var table in grant.Withheld)
+                {
+                    builder
+                        .Append($"REVOKE ALL ON TABLE {sql.DelimitIdentifier(table, grant.Schema)} FROM {role}")
+                        .AppendLine(sql.StatementTerminator)
+                        .EndCommand();
+                }
+
                 break;
 
             // Only a member of a role may take back what it was granted, and whoever
