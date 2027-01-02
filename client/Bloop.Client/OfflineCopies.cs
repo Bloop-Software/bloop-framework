@@ -16,8 +16,9 @@ public interface IOfflineStore
 }
 
 // Answers the app has already been given, kept on the device so they can still be looked
-// at without a connection. Only reads are kept: nothing is changed offline. Clear them
-// whenever the signed-in person changes; a copy on its way when they are cleared is dropped.
+// at without a connection. Only reads are kept: a change made offline is a WaitingChange,
+// which the app keeps elsewhere. Clear them whenever the signed-in person changes; a copy
+// on its way when they are cleared is dropped.
 public sealed class OfflineCopies(IOfflineStore? store = null)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
