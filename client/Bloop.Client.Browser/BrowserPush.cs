@@ -44,6 +44,10 @@ public sealed class BrowserPush(string serverKey)
     // is open. Clicked without a page open, the browser opens that address instead.
     public static void WhenOpened(Action<string> opened) => BrowserInterop.PushListen(opened);
 
+    // Calls back when the push service has replaced the subscription while the page is
+    // open. CurrentAsync then gives the new one, which the server has yet to be told of.
+    public static void WhenReplaced(Action replaced) => BrowserInterop.PushWatch(replaced);
+
     private static BrowserPushSubscription? Read(string? json)
     {
         if (json == null)

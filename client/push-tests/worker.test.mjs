@@ -11,10 +11,13 @@ const origin = "https://my.example.test";
 const scope = origin + "/_content/Bloop.Client.Browser/";
 
 // A browser as the worker sees it: the tabs that are open, and what it was asked to do.
-function browser(tabs = []) {
+// Subscription is what the push service holds for this browser, and keptKey the server
+// key the page left for the worker.
+function browser(tabs = [], { subscription = null, keptKey = null, refuses = false } = {}) {
     const handlers = {};
     const shown = [];
     const opened = [];
+    const subscribed = [];
     const windows = tabs.map(url => ({
         url,
         focused: false,
@@ -34,6 +37,30 @@ function browser(tabs = []) {
             async showNotification(title, options) {
                 shown.push({ title, ...options });
             },
+            pushManager: {
+                async getSubscription() {
+                    return subscription;
+                },
+                async subscribe(options) {
+                    if (refuses) {
+                        throw new Error("Not allowed");
+                    }
+                    subscribed.push({ ...options, applicationServerKey: Array.from(options.applicationServerKey) });
+                    subscription = { endpoint: "https://push.example.test/new" };
+                    return subscription;
+                },
+            },
+        },
+        caches: {
+            async open(name) {
+                return {
+                    async match(address) {
+                        return name === "bloop-push" && String(address) === scope + "push-key" && keptKey != null
+                            ? { text: async () => keptKey }
+                            : undefined;
+                    },
+                };
+            },
         },
         clients: {
             async matchAll() {
@@ -48,7 +75,7 @@ function browser(tabs = []) {
         },
         skipWaiting() { },
     };
-    vm.runInNewContext(source, { self, URL });
+    vm.runInNewContext(source, { self, URL, atob });
 
     async function raise(name, event) {
         let waited;
@@ -62,6 +89,10 @@ function browser(tabs = []) {
         },
         opened,
         windows,
+        get subscribed() {
+            return plain(subscribed);
+        },
+        replaced: newSubscription => raise("pushsubscriptionchange", { newSubscription }),
         messages: index => plain(windows[index].messages),
         push: text => raise("push", { data: text == null ? null : { json: () => JSON.parse(text), text: () => text } }),
         click: link => raise("notificationclick", { notification: { close() { }, data: { link } } }),
@@ -120,4 +151,40 @@ test("a link to anywhere but this site opens the site itself", async () => {
     await open.click("https://elsewhere.example/open/acme/WEB-12");
     assert.equal(open.windows[0].focused, true);
     assert.deepEqual(open.messages(0), []);
+});
+
+test("a subscription the push service drops is made again with the key the page left", async () => {
+    const b = browser([scope + "signin-callback.html", origin + "/plan"], { keptKey: "AQID-_8\n" });
+    await b.replaced(null);
+    assert.deepEqual(b.subscribed, [{ userVisibleOnly: true, applicationServerKey: [1, 2, 3, 251, 255] }]);
+    assert.deepEqual(b.messages(0), []);
+    assert.deepEqual(b.messages(1), [{ type: "bloop-push-changed" }]);
+});
+
+test("a subscription the browser already replaced is only told to the open app", async () => {
+    const given = browser([origin + "/plan"], { keptKey: "AQID" });
+    await given.replaced({ endpoint: "https://push.example.test/given" });
+    assert.deepEqual(given.subscribed, []);
+    assert.deepEqual(given.messages(0), [{ type: "bloop-push-changed" }]);
+
+    const held = browser([origin + "/plan"], { keptKey: "AQID", subscription: { endpoint: "https://push.example.test/held" } });
+    await held.replaced(null);
+    assert.deepEqual(held.subscribed, []);
+    assert.deepEqual(held.messages(0), [{ type: "bloop-push-changed" }]);
+});
+
+test("with notifications switched off, which leaves no key, nothing is subscribed or told", async () => {
+    const b = browser([origin + "/plan"]);
+    await b.replaced(null);
+    assert.deepEqual(b.subscribed, []);
+    assert.deepEqual(b.messages(0), []);
+});
+
+test("a push service that refuses leaves the worker standing and the app untold", async () => {
+    const b = browser([origin + "/plan"], { keptKey: "AQID", refuses: true });
+    await b.replaced(null);
+    assert.deepEqual(b.subscribed, []);
+    assert.deepEqual(b.messages(0), []);
+    await b.push(JSON.stringify({ title: "Website", body: "Still here" }));
+    assert.equal(b.shown.length, 1);
 });

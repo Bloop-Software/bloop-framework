@@ -271,6 +271,9 @@ export function addressListen(moved) {
 const pushWorker = new URL("./push-worker.js", import.meta.url);
 const pushScope = new URL("./", pushWorker).href;
 const pushOpenMessage = "bloop-push-open";
+const pushChangedMessage = "bloop-push-changed";
+const pushKeyStore = "bloop-push";
+const pushKeyKept = new URL("./push-key", pushWorker);
 
 function pushSupported() {
     return "serviceWorker" in navigator && "PushManager" in globalThis && "Notification" in globalThis;
@@ -333,7 +336,23 @@ function pushDescribe(subscription) {
         : null;
 }
 
+// The worker subscribes again with the key kept here when the push service replaces the
+// subscription, which can happen with no page open. Keeping it is a convenience: without
+// it the next start of the app subscribes again.
+async function pushKeep(key) {
+    try {
+        const store = await caches.open(pushKeyStore);
+        if (key) {
+            await store.put(pushKeyKept, new Response(key));
+        } else {
+            await store.delete(pushKeyKept);
+        }
+    } catch {
+    }
+}
+
 async function pushSubscription(registration, key) {
+    await pushKeep(key);
     const existing = await registration.pushManager.getSubscription();
     if (existing && pushMadeWith(existing, key)) {
         return existing;
@@ -379,6 +398,7 @@ export async function pushUnsubscribe() {
         return;
     }
 
+    await pushKeep(null);
     const registration = await pushRegistered();
     const existing = registration && await registration.pushManager.getSubscription();
     if (existing) {
@@ -397,6 +417,21 @@ export function pushListen(opened) {
         const from = event.source && event.source.scriptURL;
         if (from === pushWorker.href && event.data && event.data.type === pushOpenMessage && typeof event.data.link === "string") {
             opened(event.data.link);
+        }
+    });
+}
+
+// Calls back when the worker says the push service replaced the subscription while the
+// app is open, so that the new one can be registered without waiting for the next start.
+export function pushWatch(replaced) {
+    if (!("serviceWorker" in navigator)) {
+        return;
+    }
+
+    navigator.serviceWorker.addEventListener("message", event => {
+        const from = event.source && event.source.scriptURL;
+        if (from === pushWorker.href && event.data && event.data.type === pushChangedMessage) {
+            replaced();
         }
     });
 }

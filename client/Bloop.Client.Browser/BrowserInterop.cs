@@ -93,4 +93,7 @@ internal static partial class BrowserInterop
 
     [JSImport("pushListen", Module)]
     public static partial void PushListen([JSMarshalAs<JSType.Function<JSType.String>>] Action<string> opened);
+
+    [JSImport("pushWatch", Module)]
+    public static partial void PushWatch([JSMarshalAs<JSType.Function>] Action replaced);
 }
