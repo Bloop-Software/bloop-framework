@@ -122,10 +122,13 @@ public static class Functions
             RetentionInDays = args.LogRetentionDays,
         }, options);
 
-        var environment = new InputMap<string>();
-        foreach (var (key, value) in args.Environment)
-            environment[key] = value;
+        // A function's own value for a variable stands in for the one all of them share.
+        var merged = new Dictionary<string, Input<string>>(args.Environment);
         foreach (var (key, value) in definition.Environment ?? new Dictionary<string, Input<string>>())
+            merged[key] = value;
+
+        var environment = new InputMap<string>();
+        foreach (var (key, value) in merged)
             environment[key] = value;
 
         var functionArgs = new Aws.Lambda.FunctionArgs
